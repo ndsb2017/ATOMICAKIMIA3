@@ -691,12 +691,50 @@
                     this.studentGrades = formGrades; this.showNilaiModal = true;
                 },
                 handlePasteNilai(e, startIndex) {
-                    const pastedData = (e.clipboardData || window.clipboardData).getData('text'); if (!pastedData) return; const values = pastedData.split(/\r\n|\n|\r/); if (values.length <= 1) return; e.preventDefault();
+                    const pastedData = (e.clipboardData || window.clipboardData).getData('text');
+                    if (!pastedData) return;
+                    e.preventDefault();
+
+                    // Hapus satu baris kosong terakhir bawaan clipboard Excel agar tidak menghapus nilai baris berikutnya
+                    const cleanedText = pastedData.replace(/\r?\n$/, '');
+                    const lines = cleanedText.split(/\r\n|\n|\r/);
                     const students = this.getStudentsForGrading();
-                    for (let i = 0; i < values.length; i++) { if (startIndex + i < students.length) { const studentId = students[startIndex + i].id; let val = values[i].trim(); if (val !== '' && !isNaN(val)) this.studentGrades[studentId] = Number(val); else if (val === '') this.studentGrades[studentId] = ''; } }
+                    const updatedGrades = { ...this.studentGrades };
+
+                    for (let i = 0; i < lines.length; i++) {
+                        if (startIndex + i >= students.length) break;
+                        const studentId = students[startIndex + i].id;
+                        const rawLine = lines[i];
+
+                        // Jika menyalin beberapa kolom dari Excel (dipisah Tab), ambil sel terakhir yang berisi teks
+                        const cols = rawLine.split('\t').map(c => c.trim().replace(/^["']|["']$/g, ''));
+                        const nonEmptyCols = cols.filter(c => c !== '');
+                        let cellVal = nonEmptyCols.length > 0 ? nonEmptyCols[nonEmptyCols.length - 1] : '';
+
+                        if (cellVal === '' || cellVal === '-') {
+                            updatedGrades[studentId] = '';
+                        } else {
+                            // Dukung format desimal koma Indonesia (misal 85,5 -> 85.5)
+                            const normalized = cellVal.replace(',', '.');
+                            if (!isNaN(normalized) && normalized !== '') {
+                                updatedGrades[studentId] = Number(normalized);
+                            }
+                        }
+                    }
+
+                    this.studentGrades = updatedGrades;
                 },
                 saveNilai() {
-                    let cleanedGrades = {}; for (let id in this.studentGrades) { if (this.studentGrades[id] !== '' && this.studentGrades[id] !== null) cleanedGrades[id] = this.studentGrades[id]; }
+                    let cleanedGrades = {};
+                    for (let id in this.studentGrades) {
+                        const raw = this.studentGrades[id];
+                        if (raw !== '' && raw !== null && raw !== undefined) {
+                            const normalized = String(raw).trim().replace(',', '.');
+                            if (normalized !== '' && !isNaN(normalized)) {
+                                cleanedGrades[id] = Number(normalized);
+                            }
+                        }
+                    }
                     this.activeTaskForGrading.nilai = JSON.stringify(cleanedGrades);
                     this.saveRecord('Tugas', this.activeTaskForGrading, () => { this.showNilaiModal = false; this.showInfoList('Sukses', ['Rekap nilai berhasil disimpan.']); });
                 },
@@ -1652,8 +1690,12 @@
 
     <div x-show="showNilaiModal" class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
         <div class="bg-white rounded-3xl shadow-2xl p-6 md:p-8 w-full max-w-xl m-4 border border-slate-100 flex flex-col max-h-[85vh]">
-            <div class="flex justify-between items-start mb-6 border-b border-slate-100 pb-4">
-                <div><h3 class="text-[13px] font-black text-slate-800 uppercase tracking-widest" x-text="'Input Nilai: ' + (activeTaskForGrading ? activeTaskForGrading.judul : '')"></h3><p class="text-[10px] font-bold text-[#10b981] uppercase mt-1 tracking-widest" x-text="(activeTaskForGrading && !activeTaskForGrading.kelasTarget.includes('Semua')) ? 'Target: Kelas ' + activeTaskForGrading.kelasTarget : 'Target: Semua Siswa'"></p></div>
+            <div class="flex justify-between items-start mb-4 border-b border-slate-100 pb-4">
+                <div>
+                    <h3 class="text-[13px] font-black text-slate-800 uppercase tracking-widest" x-text="'Input Nilai: ' + (activeTaskForGrading ? activeTaskForGrading.judul : '')"></h3>
+                    <p class="text-[10px] font-bold text-[#10b981] uppercase mt-1 tracking-widest" x-text="(activeTaskForGrading && !activeTaskForGrading.kelasTarget.includes('Semua')) ? 'Target: Kelas ' + activeTaskForGrading.kelasTarget : 'Target: Semua Siswa'"></p>
+                    <p class="text-[10px] text-slate-400 font-medium mt-1"><i class="ph-bold ph-clipboard-text text-[#1e3a8a] mr-1"></i>Tip: Bisa langsung Copy-Paste kolom nilai dari Excel ke kotak skor nilai.</p>
+                </div>
                 <div class="flex items-center space-x-2">
                     <button @click="exportNilaiExcel()" class="px-3 py-1.5 bg-emerald-50 text-emerald-700 rounded-lg text-[10px] font-black uppercase hover:bg-emerald-100"><i class="ph-bold ph-file-xls mr-1"></i> Excel</button>
                     <button @click="showNilaiModal = false" class="text-slate-400 hover:text-red-500"><i class="ph-bold ph-x text-xl"></i></button>
@@ -1670,7 +1712,7 @@
                                     <template x-if="getSubmissionForStudent(s.id)"><button @click="openFileLink(getSubmissionForStudent(s.id).url, getSubmissionForStudent(s.id).name)" class="px-3 py-1.5 bg-blue-50 text-[#1e3a8a] rounded-lg text-[10px] font-bold hover:bg-[#1e3a8a] hover:text-white"><i class="ph-bold ph-download-simple mr-1"></i> Buka File</button></template>
                                     <template x-if="!getSubmissionForStudent(s.id)"><span class="text-[10px] font-bold text-slate-400 italic">Belum Ada</span></template>
                                 </td>
-                                <td class="p-4 flex justify-center"><input type="number" x-model="studentGrades[s.id]" @paste="handlePasteNilai($event, index)" placeholder="0-100" class="w-20 px-3 py-2 text-center border border-slate-200 rounded-lg outline-none font-black focus:border-[#1e3a8a] bg-white"></td>
+                                <td class="p-4 flex justify-center"><input type="text" inputmode="decimal" x-model="studentGrades[s.id]" @paste="handlePasteNilai($event, index)" placeholder="0-100" class="w-20 px-3 py-2 text-center border border-slate-200 rounded-lg outline-none font-black focus:border-[#1e3a8a] bg-white"></td>
                             </tr>
                         </template>
                         <tr x-show="getStudentsForGrading().length === 0"><td colspan="3" class="p-8 text-center text-slate-400 font-medium italic">Tidak ada siswa.</td></tr>
