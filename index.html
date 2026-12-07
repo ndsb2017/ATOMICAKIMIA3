@@ -9,6 +9,7 @@
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
 
     <style>
         body { font-family: 'Inter', sans-serif; font-size: 12px; background-color: #f8fafc; margin: 0; padding: 0; }
@@ -22,55 +23,107 @@
 
     <script>
         // =================================================================
-        // KONFIGURASI FIREBASE REALTIME DATABASE (OPSI 1: VERCEL + FIREBASE)
+        // KONFIGURASI API CLIENT (VERCEL SERVERLESS + FIREBASE AMAN)
+        // Kredensial Firebase hanya disimpan di Environment Variable Vercel
         // =================================================================
-        const FB_URL = "https://aplikasi-1-8a145-default-rtdb.asia-southeast1.firebasedatabase.app";
-        const FB_SECRET = "8Wxr1GKnN4LCvJnf87BgJtRmMI7cl0612iHWNXlF";
+        const DEFAULT_MAPEL_LIST = [
+            "Bahasa Indonesia", "Bahasa Inggris", "Bahasa Inggris Tingkat Lanjut",
+            "Biologi", "Ekonomi", "Fisika", "Geografi", "Informatika", "Kimia",
+            "Matematika Tingkat Lanjut", "Matematika Umum", "Muatan Lokal (Seni Musik)",
+            "PJOK", "Pendidikan Agama Katolik & Budi Pekerti", "Pendidikan Pancasila",
+            "Sejarah", "Seni Rupa", "Sosiologi"
+        ];
+        const DEFAULT_KELAS_LIST = ['X.1','X.2','X.3','X.4','XI.1','XI.2','XI.3','XI.4','XII.1','XII.2','XII.3','XII.4'];
 
-        const fbApi = {
-            url(path = '') {
-                const clean = path ? path.replace(/^\/+/, '') : '';
-                return `${FB_URL}/${clean}.json?auth=${FB_SECRET}`;
+        const apiClient = {
+            async request(endpoint, method = 'GET', body = undefined) {
+                const opts = {
+                    method,
+                    credentials: 'same-origin',
+                    headers: {}
+                };
+                if (body !== undefined) {
+                    opts.headers['Content-Type'] = 'application/json';
+                    opts.body = JSON.stringify(body);
+                }
+                const res = await fetch(endpoint, opts);
+                let data = null;
+                const ct = res.headers.get('content-type') || '';
+                if (ct.includes('application/json')) {
+                    data = await res.json().catch(() => null);
+                } else {
+                    const txt = await res.text().catch(() => '');
+                    if (!res.ok) throw new Error(`HTTP ${res.status}: Endpoint API tidak merespons JSON. Pastikan aplikasi dijalankan di Vercel.`);
+                    return txt;
+                }
+                if (!res.ok) {
+                    const err = new Error((data && data.error) || `HTTP ${res.status}: Permintaan gagal.`);
+                    err.status = res.status;
+                    throw err;
+                }
+                return data;
             },
-            async get(path = '') {
-                const res = await fetch(this.url(path));
-                if (!res.ok) throw new Error(`HTTP ${res.status}: Gagal membaca data dari Firebase.`);
-                return await res.json();
+            authGet() { return this.request('/api/auth', 'GET'); },
+            authPost(body) { return this.request('/api/auth', 'POST', body); },
+            authLogout() { return this.request('/api/auth', 'DELETE'); },
+            dbGet(action, params = {}) {
+                const q = new URLSearchParams({ action, ...params }).toString();
+                return this.request(`/api/db?${q}`, 'GET');
             },
-            async put(path, data) {
-                const res = await fetch(this.url(path), {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(data)
-                });
-                if (!res.ok) throw new Error(`HTTP ${res.status}: Gagal menyimpan data ke Firebase.`);
-                return await res.json();
+            dbPost(action, body = {}) {
+                return this.request(`/api/db?action=${encodeURIComponent(action)}`, 'POST', body);
             },
-            async patch(path, data) {
-                const res = await fetch(this.url(path), {
-                    method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(data)
-                });
-                if (!res.ok) throw new Error(`HTTP ${res.status}: Gagal memperbarui data di Firebase.`);
-                return await res.json();
-            },
-            async delete(path) {
-                const res = await fetch(this.url(path), { method: 'DELETE' });
-                if (!res.ok) throw new Error(`HTTP ${res.status}: Gagal menghapus data di Firebase.`);
-                return true;
+            dbDelete(action, body = {}) {
+                return this.request(`/api/db?action=${encodeURIComponent(action)}`, 'POST', body);
             }
         };
 
         function lmsApp() {
             return {
-                init() {
+                async init() {
                     this.loginFieldsUnlocked = false;
                     this.loginForm = { username: '', password: '' };
-                    this.fetchSettingsOnly();
+
+                    if (window.location.protocol === 'file:') {
+                        this.apiWarning = 'File dibuka langsung dari lokal (file://). Untuk keamanan kredensial Firebase, jalankan aplikasi melalui Vercel (dengan FB_URL & FB_SECRET di Environment Variables) atau vercel dev.';
+                        this.isAppReady = true;
+                        return;
+                    }
+
+                    document.addEventListener('visibilitychange', () => {
+                        if (!document.hidden && this.isLoggedIn) {
+                            this.pollMessagesSilent();
+                        }
+                    });
+
+                    try {
+                        const [pubSettings, authRes] = await Promise.all([
+                            apiClient.dbGet('public_settings').catch(() => null),
+                            apiClient.authGet().catch(() => ({ authenticated: false }))
+                        ]);
+
+                        if (pubSettings) {
+                            this.applySettingsObject(pubSettings);
+                        }
+
+                        if (authRes && authRes.authenticated && authRes.user) {
+                            this.applyAuthenticatedUser(authRes.user);
+                            const savedTab = sessionStorage.getItem('lms_active_tab');
+                            if (savedTab && this.canAccessTab(savedTab)) {
+                                this.activeTab = savedTab;
+                            }
+                            await this.loadData();
+                            this.startMessagePolling();
+                        }
+                    } catch (e) {
+                        console.warn('Gagal inisialisasi awal:', e);
+                    } finally {
+                        this.isAppReady = true;
+                    }
                 },
 
                 isAppReady: false,
+                apiWarning: '',
                 activeTab: 'dashboard',
                 mobileMenuOpen: false,
                 isLoading: false,
@@ -89,11 +142,22 @@
                 },
 
                 showInfoModal: false, infoModalTitle: '', infoModalList: [],
-                isLoggedIn: false, userRole: '', userName: '', userInfo: '',
+                isLoggedIn: false, userRole: '', userName: '', userInfo: '', userUsername: '',
                 loginForm: { username: '', password: '' }, loginError: '',
                 userId: '', activeChatUser: null, chatMessage: '', chatSearch: '',
                 chatUpload: { fileObj: null, fileData: null, fileName: '', mimeType: '', isUploading: false },
-                chatEventSource: null,
+                chatPollTimer: null,
+
+                // Search & Filter States
+                userSearch: '', userFilterRole: 'Semua', userFilterKelas: 'Semua', userFilterStatus: 'Semua',
+                materiSearch: '', materiFilterMapel: 'Semua', materiFilterKelas: 'Semua',
+                tugasSearch: '', tugasFilterMapel: 'Semua', tugasFilterKelas: 'Semua', tugasFilterStatus: 'Semua',
+                jadwalFilterKelas: 'Semua', jadwalFilterSearch: '', jadwalOnlyMine: false,
+                infoSearch: '', infoFilterKelas: 'Semua',
+                adminFilterMapelBerkas: 'Semua', berkasSearch: '', berkasFilterStatus: 'Semua',
+                newMapelInput: '',
+                showRestoreModal: false,
+                restoreForm: { fileName: '', data: null, summary: '', isRestoring: false },
 
                 data: {
                     stats: { siswaAktif: 0, guruAktif: 0, totalMateri: 0, tugasPending: 0, tugasMenunggu: 0 },
@@ -108,22 +172,23 @@
                         logoUrl: "",
                         showLogo: false,
                         cloudinaryCloudName: "",
-                        cloudinaryUploadPreset: ""
+                        cloudinaryUploadPreset: "",
+                        daftarMapel: [...DEFAULT_MAPEL_LIST]
                     }
                 },
 
-                showUserModal: false, userFilterRole: 'Semua', userForm: { id: '', username: '', password: '', nama: '', role: 'Siswa', info: '', status: 'Aktif', isEdit: false },
+                showUserModal: false, userForm: { id: '', username: '', password: '', nama: '', role: 'Siswa', info: '', status: 'Aktif', isEdit: false },
                 showKelasModal: false, kelasForm: { id: '', namaKelas: '', waliKelas: '', jumlahSiswa: 0, isEdit: false },
                 showMateriModal: false, materiForm: { id: '', mapel: '', judul: '', deskripsi: '', guru: '', cover: '', fileName: '', kelasTarget: ['Semua'], isEdit: false },
                 showJadwalModal: false, jadwalForm: { id: '', hari: 'Senin', jam: '', mapel: '', ruang: '', guru: '', kelasTarget: ['Semua'], isEdit: false },
                 showTugasModal: false, tugasForm: { id: '', mapel: '', judul: '', tipe: 'Tugas Online', deadline: '', link: '', status: 'Menunggu', nilai: '', siswa: '', kelasTarget: ['Semua'], guru: '', kkm: 75, isEdit: false },
                 showInformasiModal: false, informasiForm: { id: '', judul: '', isi: '', tanggal: '', penulis: '', kelasTarget: ['Semua'], orderIndex: 0, isEdit: false },
-                showBerkasModal: false, berkasForm: { id: '', guru: '', mapel: '', kelasTarget: '', modulAjar: '', prosem: '', prota: '', waktuUpdate: '', isEdit: false, isManual: false }, adminFilterMapelBerkas: 'Semua',
+                showBerkasModal: false, berkasForm: { id: '', guru: '', mapel: '', kelasTarget: '', modulAjar: '', prosem: '', prota: '', waktuUpdate: '', isEdit: false, isManual: false },
 
-                showChangePasswordModal: false, changePasswordForm: { passwordBaru: '', konfirmasiPassword: '' },
+                showChangePasswordModal: false, changePasswordForm: { passwordLama: '', passwordBaru: '', konfirmasiPassword: '' },
                 showDetailMateriModal: false, selectedMateri: null,
                 showNilaiModal: false, activeTaskForGrading: null, studentGrades: {},
-                showUploadTugasModal: false, uploadTugasForm: { tugasId: '', fileObj: null, fileData: null, fileName: '', mimeType: '', isUploading: false },
+                showUploadTugasModal: false, uploadTugasForm: { tugasId: '', tugasJudul: '', fileObj: null, fileData: null, fileName: '', mimeType: '', fileSizeText: '', compressedInfo: '', statusText: '', errorText: '', isPreparing: false, isUploading: false },
                 showDeleteConfirmModal: false, itemToDelete: { sheet: '', id: '', title: '' },
 
                 menuItems: [
@@ -142,111 +207,217 @@
                     { id: 'admin_settings', label: 'Pengaturan Sistem', icon: 'ph-fill ph-gear', roles: ['admin'] }
                 ],
 
-                getUniqueMapelForFilter() { return ["Pendidikan Agama Katolik & Budi Pekerti", "Pendidikan Pancasila", "Bahasa Indonesia", "Bahasa Inggris", "Bahasa Inggris Tingkat Lanjut", "Matematika Umum", "Matematika Tingkat Lanjut", "Biologi", "Fisika", "Kimia", "Geografi", "Sejarah", "Sosiologi", "Ekonomi", "PJOK", "Seni Rupa", "Informatika", "Muatan Lokal (Seni Musik)"].sort(); },
-                getWaliKelasList() { return ["Adriana Sumarni, S.Pd.", "Agustina Suyatmi, S.E.", "Asep Sutisna, M.Pd.", "Dra. B. Ratih Pradanti", "Nolly Dwi Susanto B, S.Si.", "Petrus Cahyono, S.Pd.", "Philipus Vembrey H, S.Pd.", "Mauritz Sinaga, S.Kom.", "Angela Afni Fibrianti, S.Pd.", "Billy Tantono, M.Pd.", "Riris Nainggolan, S.Pd.", "Pernama Cahya P, S.Pd.", "Teresa Maria Arrina, S.Si.", "Yosephine Novita S, S.Pd.", "Albertus Ade Pratama, S.Fil.", "Theresia Alvincia Erfrosina, S.Pd.", "Margaretha Ernawati, S.Pd", "Lansiana Septiani, S.Pd", "Bernadet Intan Dewi Safitri, S.Pd", "Martabe Simbolon, S.Pd"].sort(); },
-                getDaftarKelas() { return ['X.1','X.2','X.3','X.4','XI.1','XI.2','XI.3','XI.4','XII.1','XII.2','XII.3','XII.4']; },
-
-                async fetchSettingsOnly() {
-                    try {
-                        const res = await fbApi.get('Pengaturan');
-                        if (res) {
-                            this.data.settings = { ...this.data.settings, ...res };
-                            if (typeof this.data.settings.showLogo === 'string') {
-                                this.data.settings.showLogo = this.data.settings.showLogo.trim().toLowerCase() === 'true';
-                            }
-                        }
-                    } catch (e) {
-                        console.warn('Gagal memuat pengaturan awal:', e);
-                    } finally {
-                        this.isAppReady = true;
+                // =================================================================
+                // HELPER KEAMANAN, MASTER DATA DINAMIS, & NORMALISASI KELAS
+                // =================================================================
+                sanitizeHtml(html) {
+                    if (!html) return '';
+                    if (window.DOMPurify) {
+                        return window.DOMPurify.sanitize(String(html), {
+                            ALLOWED_TAGS: ['b', 'i', 'u', 'strong', 'em', 'br', 'p', 'div', 'span', 'ul', 'ol', 'li', 'font', 'a'],
+                            ALLOWED_ATTR: ['style', 'color', 'face', 'href', 'target', 'rel']
+                        });
                     }
+                    const div = document.createElement('div');
+                    div.textContent = String(html);
+                    return div.innerHTML;
                 },
 
+                setActiveTab(tabId) {
+                    this.activeTab = tabId;
+                    this.mobileMenuOpen = false;
+                    try { sessionStorage.setItem('lms_active_tab', tabId); } catch {}
+                    if (tabId === 'chat') this.pollMessagesSilent();
+                },
+
+                canAccessTab(tabId) {
+                    const item = this.menuItems.find(m => m.id === tabId);
+                    return Boolean(item && (item.roles || []).includes(this.userRole));
+                },
+
+                applySettingsObject(res) {
+                    if (!res || typeof res !== 'object') return;
+                    const merged = { ...this.data.settings, ...res };
+                    if (typeof merged.showLogo === 'string') {
+                        merged.showLogo = merged.showLogo.trim().toLowerCase() === 'true';
+                    }
+                    if (!Array.isArray(merged.daftarMapel) || merged.daftarMapel.length === 0) {
+                        merged.daftarMapel = [...DEFAULT_MAPEL_LIST];
+                    }
+                    this.data.settings = merged;
+                },
+
+                applyAuthenticatedUser(user) {
+                    this.userId = String(user.id);
+                    this.userUsername = String(user.username || '');
+                    this.userRole = String(user.role || 'siswa').toLowerCase();
+                    this.userName = String(user.nama || '');
+                    this.userInfo = String(user.info || '');
+                    this.isLoggedIn = true;
+                },
+
+                handleApiError(err, title = 'Terjadi Kesalahan') {
+                    if (err && err.status === 401 && this.isLoggedIn) {
+                        this.forceLocalLogout();
+                        this.loginError = 'Sesi Anda telah berakhir. Silakan masuk kembali.';
+                        return;
+                    }
+                    this.showInfoList(title, [err?.message || 'Terjadi kesalahan tidak dikenal.']);
+                },
+
+                // Master Data Dinamis (tanpa hardcode kaku)
+                getUniqueMapelForFilter() {
+                    const configured = Array.isArray(this.data.settings.daftarMapel) && this.data.settings.daftarMapel.length
+                        ? this.data.settings.daftarMapel
+                        : DEFAULT_MAPEL_LIST;
+                    const set = new Set(configured.map(m => String(m).trim()).filter(Boolean));
+                    (this.data.jadwal || []).forEach(j => { if (j.mapel) set.add(String(j.mapel).trim()); });
+                    (this.data.materi || []).forEach(m => { if (m.mapel) set.add(String(m.mapel).trim()); });
+                    (this.data.tugas || []).forEach(t => { if (t.mapel) set.add(String(t.mapel).trim()); });
+                    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
+                },
+
+                getWaliKelasList() {
+                    const set = new Set();
+                    (this.data.adminUsers || []).forEach(u => {
+                        if (String(u.role).toLowerCase() === 'guru' && u.nama) set.add(String(u.nama).trim());
+                    });
+                    (this.data.adminKelas || []).forEach(k => {
+                        if (k.waliKelas) set.add(String(k.waliKelas).trim());
+                    });
+                    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
+                },
+
+                getDaftarKelas() {
+                    const set = new Set();
+                    (this.data.adminKelas || []).forEach(k => {
+                        if (k.namaKelas) set.add(String(k.namaKelas).trim());
+                    });
+                    (this.data.adminUsers || []).forEach(u => {
+                        if (String(u.role).toLowerCase() === 'siswa' && u.info) set.add(String(u.info).trim());
+                    });
+                    if (set.size === 0) return [...DEFAULT_KELAS_LIST];
+                    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+                },
+
+                getKelasPresetSuggestions() {
+                    const set = new Set([...DEFAULT_KELAS_LIST, ...this.getDaftarKelas()]);
+                    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+                },
+
+                addMapelSetting() {
+                    const val = String(this.newMapelInput || '').trim();
+                    if (!val) return;
+                    if (!Array.isArray(this.data.settings.daftarMapel)) {
+                        this.data.settings.daftarMapel = [...DEFAULT_MAPEL_LIST];
+                    }
+                    const exists = this.data.settings.daftarMapel.some(m => m.toLowerCase() === val.toLowerCase());
+                    if (!exists) {
+                        this.data.settings.daftarMapel.push(val);
+                        this.data.settings.daftarMapel.sort((a, b) => a.localeCompare(b, 'id'));
+                    }
+                    this.newMapelInput = '';
+                },
+
+                removeMapelSetting(mapel) {
+                    if (!Array.isArray(this.data.settings.daftarMapel)) return;
+                    this.data.settings.daftarMapel = this.data.settings.daftarMapel.filter(m => m !== mapel);
+                },
+
+                resetDefaultMapel() {
+                    this.data.settings.daftarMapel = [...DEFAULT_MAPEL_LIST];
+                },
+
+                // Normalisasi pencocokan kelas eksak (fix bug substring X.1 vs X.10)
+                parseKelasTargetArray(targetStr) {
+                    if (!targetStr) return ['SEMUA'];
+                    if (Array.isArray(targetStr)) {
+                        const arr = targetStr.map(s => String(s).trim().toUpperCase()).filter(Boolean);
+                        return arr.length ? arr : ['SEMUA'];
+                    }
+                    const arr = String(targetStr).split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+                    return arr.length ? arr : ['SEMUA'];
+                },
+
+                isKelasMatchExact(targetStr, kelasVal) {
+                    const arr = this.parseKelasTargetArray(targetStr);
+                    if (arr.includes('SEMUA')) return true;
+                    const k = String(kelasVal || '').trim().toUpperCase();
+                    return Boolean(k) && arr.includes(k);
+                },
+
+                getTingkatKelas(info) { return !info ? 'Semua' : String(info).toUpperCase().trim(); },
+                isKelasTargetMatch(targetStr) {
+                    if (this.userRole !== 'siswa' || !targetStr) return true;
+                    return this.isKelasMatchExact(targetStr, this.userInfo);
+                },
+
+                // =================================================================
+                // AUTH & POLLING CHAT AMAN
+                // =================================================================
                 async login() {
                     this.loginLoading = true;
                     this.loginError = '';
                     try {
-                        let usersObj = await fbApi.get('Pengguna');
-                        if (!usersObj) {
-                            const defaultAdmin = { id: 'U-001', username: 'admin', password: 'admin123', nama: 'Admin Utama', role: 'Admin', info: 'Sistem', status: 'Aktif' };
-                            await fbApi.put('Pengguna/U-001', defaultAdmin);
-                            usersObj = { 'U-001': defaultAdmin };
-                        }
-                        const users = Object.values(usersObj || {});
-                        const uname = String(this.loginForm.username).trim().toLowerCase();
-                        const pwd = String(this.loginForm.password);
-                        const user = users.find(u => String(u.username).trim().toLowerCase() === uname && String(u.password) === pwd);
-
-                        if (user && String(user.status).trim().toLowerCase() === 'aktif') {
-                            this.userId = user.id;
-                            this.isLoggedIn = true;
-                            this.userRole = String(user.role).toLowerCase();
-                            this.userName = user.nama;
-                            this.userInfo = user.info || '';
+                        const res = await apiClient.authPost({
+                            action: 'login',
+                            username: this.loginForm.username,
+                            password: this.loginForm.password
+                        });
+                        if (res && res.authenticated && res.user) {
+                            this.applyAuthenticatedUser(res.user);
+                            this.activeTab = 'dashboard';
+                            try { sessionStorage.setItem('lms_active_tab', 'dashboard'); } catch {}
                             await this.loadData();
-                            this.initFirebaseRealtime();
+                            this.startMessagePolling();
                         } else {
                             this.loginError = 'Username atau Password salah / Akun tidak aktif.';
                         }
                     } catch (err) {
-                        this.loginError = 'Koneksi ke Firebase gagal: ' + err.message;
+                        this.loginError = err.message || 'Gagal terhubung ke server autentikasi.';
                     } finally {
                         this.loginLoading = false;
                     }
                 },
 
-                initFirebaseRealtime() {
-                    const url = fbApi.url('Pesan');
-                    if (this.chatEventSource) this.chatEventSource.close();
-                    this.chatEventSource = new EventSource(url);
-                    this.chatEventSource.addEventListener('put', (e) => {
-                        const payload = JSON.parse(e.data);
-                        if (payload.path === "/") {
-                            this.data.pesan = payload.data ? Object.values(payload.data).filter(Boolean) : [];
-                        } else {
-                            const parts = payload.path.replace(/^\/+/, '').split('/');
-                            const key = parts[0];
-                            if (parts.length === 1) {
-                                if (payload.data) {
-                                    const idx = this.data.pesan.findIndex(p => p.id === key);
-                                    if (idx > -1) this.data.pesan[idx] = payload.data;
-                                    else this.data.pesan.push(payload.data);
-                                } else {
-                                    this.data.pesan = this.data.pesan.filter(p => p.id !== key);
-                                }
-                            } else if (parts.length === 2) {
-                                const idx = this.data.pesan.findIndex(p => p.id === key);
-                                if (idx > -1) this.data.pesan[idx][parts[1]] = payload.data;
+                startMessagePolling() {
+                    this.stopMessagePolling();
+                    const tick = async () => {
+                        if (!this.isLoggedIn) return;
+                        if (!document.hidden) {
+                            await this.pollMessagesSilent();
+                        }
+                        const delay = this.activeTab === 'chat' ? 4000 : 15000;
+                        this.chatPollTimer = setTimeout(tick, delay);
+                    };
+                    this.chatPollTimer = setTimeout(tick, 4000);
+                },
+
+                stopMessagePolling() {
+                    if (this.chatPollTimer) {
+                        clearTimeout(this.chatPollTimer);
+                        this.chatPollTimer = null;
+                    }
+                },
+
+                async pollMessagesSilent() {
+                    if (!this.isLoggedIn) return;
+                    try {
+                        const prevLen = (this.data.pesan || []).length;
+                        const res = await apiClient.dbGet('messages');
+                        if (res && Array.isArray(res.pesan)) {
+                            this.data.pesan = res.pesan;
+                            if (this.activeTab === 'chat' && this.activeChatUser && res.pesan.length > prevLen) {
+                                this.markChatReadBackground(this.activeChatUser.id);
+                                this.scrollToBottom();
                             }
                         }
-                        if (this.activeTab === 'chat' && this.activeChatUser) this.scrollToBottom();
-                    });
-                    this.chatEventSource.addEventListener('patch', (e) => {
-                        const payload = JSON.parse(e.data);
-                        if (!payload || !payload.data) return;
-                        if (payload.path === "/") {
-                            Object.entries(payload.data).forEach(([k, v]) => {
-                                const parts = k.split('/');
-                                const key = parts[0];
-                                if (parts.length === 1) {
-                                    if (v === null) {
-                                        this.data.pesan = this.data.pesan.filter(p => p.id !== key);
-                                    } else {
-                                        const idx = this.data.pesan.findIndex(p => p.id === key);
-                                        if (idx > -1) this.data.pesan[idx] = { ...this.data.pesan[idx], ...v };
-                                        else this.data.pesan.push(v);
-                                    }
-                                } else if (parts.length === 2) {
-                                    const idx = this.data.pesan.findIndex(p => p.id === key);
-                                    if (idx > -1) this.data.pesan[idx][parts[1]] = v;
-                                }
-                            });
-                        } else {
-                            const key = payload.path.replace(/^\/+/, '').split('/')[0];
-                            const idx = this.data.pesan.findIndex(p => p.id === key);
-                            if (idx > -1) this.data.pesan[idx] = { ...this.data.pesan[idx], ...payload.data };
+                    } catch (e) {
+                        if (e && e.status === 401) {
+                            this.forceLocalLogout();
+                            this.loginError = 'Sesi Anda telah berakhir. Silakan masuk kembali.';
                         }
-                    });
+                    }
                 },
 
                 applyAdminFilters() {
@@ -264,6 +435,7 @@
 
                 isOwner(item) {
                     if (this.userRole === 'admin') return true;
+                    if (!item) return false;
                     const myName = String(this.userName).trim().toLowerCase();
                     return String(item.guru || item.siswa || '').trim().toLowerCase() === myName || String(item.penulis || '').trim().toLowerCase() === myName;
                 },
@@ -271,36 +443,17 @@
                 async loadData() {
                     this.isLoading = true;
                     try {
-                        const [
-                            dbPengguna, dbMateri, dbTugas, dbKelas,
-                            dbJadwal, dbInformasi, dbPesan, dbBerkasGuru, dbPengaturan
-                        ] = await Promise.all([
-                            fbApi.get('Pengguna'),
-                            fbApi.get('Materi'),
-                            fbApi.get('Tugas'),
-                            fbApi.get('Kelas'),
-                            fbApi.get('Jadwal'),
-                            fbApi.get('Informasi'),
-                            fbApi.get('Pesan'),
-                            fbApi.get('BerkasGuru'),
-                            fbApi.get('Pengaturan')
-                        ]);
+                        const res = await apiClient.dbGet('bootstrap');
+                        const users = res.users || [];
+                        const materi = res.materi || [];
+                        const tugas = res.tugas || [];
+                        const kelas = res.kelas || [];
+                        const jadwal = res.jadwal || [];
+                        const informasi = res.informasi || [];
+                        const pesan = res.pesan || [];
+                        const berkasGuru = res.berkasGuru || [];
 
-                        const toArray = (obj) => obj ? Object.values(obj).filter(Boolean) : [];
-
-                        const users = toArray(dbPengguna);
-                        const materi = toArray(dbMateri);
-                        const tugas = toArray(dbTugas);
-                        const kelas = toArray(dbKelas);
-                        const jadwal = toArray(dbJadwal);
-                        const informasi = toArray(dbInformasi).sort((a, b) => (Number(a.orderIndex) || 0) - (Number(b.orderIndex) || 0));
-                        const pesan = toArray(dbPesan);
-                        const berkasGuru = toArray(dbBerkasGuru);
-                        const settings = dbPengaturan ? { ...this.data.settings, ...dbPengaturan } : this.data.settings;
-
-                        if (typeof settings.showLogo === 'string') {
-                            settings.showLogo = settings.showLogo.trim().toLowerCase() === 'true';
-                        }
+                        if (res.settings) this.applySettingsObject(res.settings);
 
                         this.data = {
                             ...this.data,
@@ -313,11 +466,11 @@
                             },
                             materi, tugas, jadwal, informasi,
                             adminUsers: users, adminKelas: kelas, adminSubmissions: tugas,
-                            pesan, berkasGuru, settings
+                            pesan, berkasGuru
                         };
                         this.applyAdminFilters();
                     } catch (err) {
-                        this.showInfoList('Sinkronisasi Gagal', ['Gagal menarik data dari Firebase.', err.message]);
+                        this.handleApiError(err, 'Sinkronisasi Gagal');
                     } finally {
                         this.isLoading = false;
                     }
@@ -329,11 +482,14 @@
                         const cleanObj = { ...obj };
                         delete cleanObj.isEdit;
                         delete cleanObj.isManual;
-                        await fbApi.put(`${collection}/${cleanObj.id}`, cleanObj);
+                        if (collection === 'Informasi' && cleanObj.isi) {
+                            cleanObj.isi = this.sanitizeHtml(cleanObj.isi);
+                        }
+                        await apiClient.dbPost('save_record', { collection, record: cleanObj });
                         await this.loadData();
                         if (cb) cb();
                     } catch (err) {
-                        this.showInfoList('Gagal Menyimpan', ['Terjadi kesalahan Firebase:', err.message]);
+                        this.handleApiError(err, 'Gagal Menyimpan');
                     } finally {
                         this.isLoading = false;
                     }
@@ -342,60 +498,223 @@
                 async saveSettings() {
                     this.isLoading = true;
                     try {
-                        const payload = {
-                            namaInstitusi: String(this.data.settings.namaInstitusi || ''),
-                            tahunAjaran: String(this.data.settings.tahunAjaran || ''),
-                            semester: String(this.data.settings.semester || ''),
-                            linkWebKimia: String(this.data.settings.linkWebKimia || ''),
-                            logoUrl: String(this.data.settings.logoUrl || ''),
-                            showLogo: this.data.settings.showLogo ? 'true' : 'false',
-                            cloudinaryCloudName: String(this.data.settings.cloudinaryCloudName || '').trim(),
-                            cloudinaryUploadPreset: String(this.data.settings.cloudinaryUploadPreset || '').trim()
-                        };
-                        await fbApi.put('Pengaturan', payload);
+                        await apiClient.dbPost('save_settings', { settings: this.data.settings });
                         await this.loadData();
-                        this.showInfoList('Berhasil', ['Konfigurasi Sistem Berhasil Disimpan ke Firebase!']);
+                        this.showInfoList('Berhasil', ['Konfigurasi Sistem Berhasil Disimpan!']);
                     } catch (err) {
-                        this.showInfoList('Gagal Menyimpan', ['Terjadi kesalahan server:', err.message]);
+                        this.handleApiError(err, 'Gagal Menyimpan');
                     } finally {
                         this.isLoading = false;
                     }
                 },
 
                 // =================================================================
-                // ENGINE UPLOAD FILE (CLOUDINARY OTOMATIS + FALLBACK FIREBASE <2MB)
+                // ENGINE UPLOAD FILE ANTI-GAGAL
+                // (Auto Kompres Foto + Retry/Timeout + Cloudinary + Fallback Firebase <=3MB)
                 // =================================================================
-                async uploadFileUniversal(fileObj, base64Data, fileName, mimeType, folder = 'lms_uploads') {
+                formatFileSize(bytes) {
+                    if (!bytes || isNaN(bytes)) return '0 B';
+                    if (bytes < 1024) return bytes + ' B';
+                    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+                    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+                },
+
+                isCompressibleImage(file) {
+                    if (!file) return false;
+                    const mime = String(file.type || '').toLowerCase();
+                    if (mime === 'image/gif' || mime === 'image/svg+xml') return false;
+                    if (mime.startsWith('image/')) return true;
+                    return /\.(jpe?g|png|webp|bmp)$/i.test(file.name || '');
+                },
+
+                readFileAsDataUrl(file) {
+                    return new Promise((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = (ev) => resolve(ev.target.result);
+                        reader.onerror = () => reject(new Error('Gagal membaca file dari perangkat. Jika file berasal dari Google Drive/Cloud, unduh dulu ke memori HP lalu pilih ulang.'));
+                        reader.onabort = () => reject(new Error('Pembacaan file dibatalkan.'));
+                        reader.readAsDataURL(file);
+                    });
+                },
+
+                async compressImageIfNeeded(file, targetMaxBytes = 1.4 * 1024 * 1024) {
+                    if (!this.isCompressibleImage(file) || file.size <= 700 * 1024) {
+                        return { file, compressed: false, originalSize: file.size, finalSize: file.size };
+                    }
+                    const objectUrl = URL.createObjectURL(file);
+                    try {
+                        const img = await new Promise((resolve, reject) => {
+                            const image = new Image();
+                            image.onload = () => resolve(image);
+                            image.onerror = () => reject(new Error('Format gambar tidak dapat dikompres otomatis.'));
+                            image.src = objectUrl;
+                        });
+
+                        const renderToBlob = (maxDim, quality) => new Promise((resolve, reject) => {
+                            let w = img.naturalWidth || img.width;
+                            let h = img.naturalHeight || img.height;
+                            if (w > maxDim || h > maxDim) {
+                                if (w >= h) { h = Math.round(h * (maxDim / w)); w = maxDim; }
+                                else { w = Math.round(w * (maxDim / h)); h = maxDim; }
+                            }
+                            const canvas = document.createElement('canvas');
+                            canvas.width = w;
+                            canvas.height = h;
+                            const ctx = canvas.getContext('2d');
+                            ctx.fillStyle = '#ffffff';
+                            ctx.fillRect(0, 0, w, h);
+                            ctx.drawImage(img, 0, 0, w, h);
+                            canvas.toBlob((blob) => {
+                                if (!blob) return reject(new Error('Gagal mengonversi gambar.'));
+                                resolve(blob);
+                            }, 'image/jpeg', quality);
+                        });
+
+                        let blob = await renderToBlob(1600, 0.80);
+                        if (blob.size > targetMaxBytes) {
+                            blob = await renderToBlob(1280, 0.68);
+                        }
+                        if (blob.size > targetMaxBytes) {
+                            blob = await renderToBlob(1024, 0.58);
+                        }
+
+                        if (blob.size >= file.size) {
+                            return { file, compressed: false, originalSize: file.size, finalSize: file.size };
+                        }
+
+                        const baseName = (file.name || 'gambar').replace(/\.[^\/.]+$/, '');
+                        const newFile = new File([blob], `${baseName}.jpg`, { type: 'image/jpeg', lastModified: Date.now() });
+                        return { file: newFile, compressed: true, originalSize: file.size, finalSize: newFile.size };
+                    } catch (e) {
+                        console.warn('Skip kompresi otomatis:', e.message);
+                        return { file, compressed: false, originalSize: file.size, finalSize: file.size };
+                    } finally {
+                        URL.revokeObjectURL(objectUrl);
+                    }
+                },
+
+                async fetchWithTimeoutAndRetry(url, options = {}, timeoutMs = 45000, maxRetries = 2) {
+                    let lastErr = null;
+                    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+                        const controller = new AbortController();
+                        const timer = setTimeout(() => controller.abort(), timeoutMs);
+                        try {
+                            const res = await fetch(url, { ...options, signal: controller.signal });
+                            clearTimeout(timer);
+                            if (res.status >= 500 || res.status === 429) {
+                                lastErr = new Error(`Server sibuk (HTTP ${res.status}).`);
+                                if (attempt < maxRetries) {
+                                    await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+                                    continue;
+                                }
+                            }
+                            return res;
+                        } catch (err) {
+                            clearTimeout(timer);
+                            lastErr = err.name === 'AbortError'
+                                ? new Error('Waktu upload habis (koneksi lambat). Coba lagi.')
+                                : new Error('Koneksi internet terputus saat mengunggah.');
+                            if (attempt < maxRetries) {
+                                await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+                                continue;
+                            }
+                        }
+                    }
+                    throw lastErr || new Error('Gagal terhubung ke server upload.');
+                },
+
+                async uploadFileUniversal(fileObj, base64Data, fileName, mimeType, folder = 'lms_uploads', onStatus = null) {
                     const cloudName = (this.data.settings.cloudinaryCloudName || '').trim();
                     const uploadPreset = (this.data.settings.cloudinaryUploadPreset || '').trim();
+                    const hasCloudinary = Boolean(cloudName && uploadPreset);
+                    const FALLBACK_MAX_BYTES = 3 * 1024 * 1024; // 3MB aman batas 4.5MB Vercel setelah Base64
 
-                    if (cloudName && uploadPreset && fileObj) {
-                        const formData = new FormData();
-                        formData.append('file', fileObj);
-                        formData.append('upload_preset', uploadPreset);
-                        formData.append('folder', folder);
+                    let workingFile = fileObj || null;
+                    let workingName = fileName || (workingFile ? workingFile.name : 'dokumen');
+                    let workingMime = mimeType || (workingFile ? workingFile.type : '') || 'application/octet-stream';
+                    let workingBase64 = base64Data || null;
 
-                        const res = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/auto/upload`, {
+                    if (workingFile && this.isCompressibleImage(workingFile) && workingFile.size > 700 * 1024) {
+                        if (onStatus) onStatus('Mengompres gambar agar cepat terunggah...');
+                        const comp = await this.compressImageIfNeeded(workingFile, hasCloudinary ? 2.5 * 1024 * 1024 : 1.4 * 1024 * 1024);
+                        if (comp.compressed) {
+                            workingFile = comp.file;
+                            workingName = comp.file.name;
+                            workingMime = comp.file.type;
+                            workingBase64 = null; // baca ulang jika nanti perlu fallback Firebase
+                        }
+                    }
+
+                    let cloudinaryError = null;
+                    if (hasCloudinary && workingFile) {
+                        const isRawDoc = /\.(docx?|xlsx?|pptx?|zip|rar|txt|csv)$/i.test(workingName);
+                        const endpoints = isRawDoc ? ['raw', 'auto'] : ['auto', 'raw'];
+                        for (const resourceType of endpoints) {
+                            try {
+                                if (onStatus) onStatus('Mengunggah file ke server cloud...');
+                                const formData = new FormData();
+                                formData.append('file', workingFile);
+                                formData.append('upload_preset', uploadPreset);
+                                formData.append('folder', folder);
+
+                                const res = await this.fetchWithTimeoutAndRetry(
+                                    `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/upload`,
+                                    { method: 'POST', body: formData },
+                                    45000,
+                                    1
+                                );
+                                const data = await res.json().catch(() => ({}));
+                                if (res.ok && data.secure_url) {
+                                    return { success: true, url: data.secure_url, fileName: workingName };
+                                }
+                                cloudinaryError = data.error?.message || `Cloudinary HTTP ${res.status}`;
+                            } catch (e) {
+                                cloudinaryError = e.message;
+                            }
+                        }
+                        console.warn('Cloudinary gagal, mencoba fallback Firebase:', cloudinaryError);
+                    }
+
+                    // Fallback ke penyimpanan Firebase via API (aman hingga 3MB)
+                    if (workingFile && workingFile.size > FALLBACK_MAX_BYTES) {
+                        if (cloudinaryError) {
+                            throw new Error(`Upload cloud gagal (${cloudinaryError}) dan ukuran file (${this.formatFileSize(workingFile.size)}) melebihi batas cadangan 3MB. Perkecil ukuran file lalu coba lagi.`);
+                        }
+                        throw new Error(`Ukuran file (${this.formatFileSize(workingFile.size)}) melebihi batas 3MB. Perkecil/kompres file atau minta Admin mengatur Cloudinary di Pengaturan Sistem.`);
+                    }
+
+                    if (!workingBase64 && workingFile) {
+                        if (onStatus) onStatus('Menyiapkan data file...');
+                        workingBase64 = await this.readFileAsDataUrl(workingFile);
+                    }
+                    if (!workingBase64) {
+                        throw new Error('Data file tidak terbaca. Silakan pilih ulang file.');
+                    }
+
+                    if (onStatus) onStatus('Menyimpan file ke server sekolah...');
+                    const res = await this.fetchWithTimeoutAndRetry(
+                        '/api/db?action=upload_file',
+                        {
                             method: 'POST',
-                            body: formData
-                        });
-                        const data = await res.json();
-                        if (!res.ok) throw new Error(data.error?.message || 'Gagal mengunggah ke Cloudinary.');
-                        return { success: true, url: data.secure_url };
+                            credentials: 'same-origin',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                name: workingName,
+                                mimeType: workingMime,
+                                data: workingBase64
+                            })
+                        },
+                        45000,
+                        2
+                    );
+                    const data = await res.json().catch(() => null);
+                    if (!res.ok || !data || !data.url) {
+                        const errMsg = (data && data.error) || (res.status === 413 ? 'Ukuran file terlalu besar untuk server (maks 3MB).' : `Gagal menyimpan file (HTTP ${res.status}).`);
+                        const err = new Error(errMsg);
+                        err.status = res.status;
+                        throw err;
                     }
-
-                    if (fileObj && fileObj.size > 2 * 1024 * 1024) {
-                        throw new Error('File melebihi 2MB. Silakan atur Cloudinary di menu Pengaturan Sistem (Gratis) atau unggah file di bawah 2MB.');
-                    }
-                    const fileId = 'F' + Date.now() + Math.floor(Math.random() * 1000);
-                    await fbApi.put(`Files/${fileId}`, {
-                        id: fileId,
-                        name: fileName,
-                        mimeType: mimeType || 'application/octet-stream',
-                        data: base64Data,
-                        uploadedAt: new Date().toISOString()
-                    });
-                    return { success: true, url: `fbfile://${fileId}` };
+                    return { success: true, url: data.url, fileName: workingName };
                 },
 
                 async openFileLink(url, fallbackName = 'dokumen') {
@@ -404,14 +723,14 @@
                         return;
                     }
                     if (url.startsWith('http://') || url.startsWith('https://')) {
-                        window.open(url, '_blank');
+                        window.open(url, '_blank', 'noopener,noreferrer');
                         return;
                     }
                     if (url.startsWith('fbfile://')) {
                         const fileId = url.replace('fbfile://', '');
                         this.isLoading = true;
                         try {
-                            const fileRec = await fbApi.get(`Files/${fileId}`);
+                            const fileRec = await apiClient.dbGet('file', { id: fileId });
                             if (!fileRec || !fileRec.data) {
                                 this.showInfoList('File Tidak Ditemukan', ['File ini mungkin telah dihapus dari penyimpanan.']);
                                 return;
@@ -430,7 +749,7 @@
                                 a.remove();
                             }
                         } catch (err) {
-                            this.showInfoList('Gagal Membuka File', [err.message]);
+                            this.handleApiError(err, 'Gagal Membuka File');
                         } finally {
                             this.isLoading = false;
                         }
@@ -460,11 +779,19 @@
                     reader.readAsDataURL(file);
                 },
 
-                handleGenFileUpload(e, targetField = 'general') {
+                async handleGenFileUpload(e, targetField = 'general') {
                     const f = e.target.files[0]; if (!f) return;
-                    const maxMB = (this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset) ? 15 : 2;
+                    const hasCloudinary = Boolean(this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset);
+                    const isImg = this.isCompressibleImage(f);
+                    const maxMB = (hasCloudinary || isImg) ? 25 : 3;
+                    if (f.size === 0) {
+                        this.showInfoList('File Kosong', ['File yang dipilih berukuran 0 KB / rusak.']);
+                        e.target.value = '';
+                        return;
+                    }
                     if (f.size > maxMB * 1024 * 1024) {
                         this.showInfoList('File Terlalu Besar', [`Maksimal ukuran file saat ini adalah ${maxMB}MB.`]);
+                        e.target.value = '';
                         return;
                     }
                     const isGeneral = (targetField === 'general' || targetField === 'materi' || targetField === 'tugas');
@@ -472,17 +799,16 @@
                     uploadObj.fileObj = f;
                     uploadObj.fileName = f.name;
                     uploadObj.mimeType = f.type || 'application/octet-stream';
-                    const reader = new FileReader();
-                    reader.onload = (ev) => { uploadObj.fileData = ev.target.result; };
-                    reader.readAsDataURL(f);
+                    uploadObj.fileData = 'ready';
+                    e.target.value = '';
                 },
 
                 async processGenUpload(targetField) {
                     const uploadState = (targetField === 'materi' || targetField === 'tugas') ? this.generalUploadForm : this.berkasUpload[targetField];
-                    if (!uploadState.fileData) return;
+                    if (!uploadState.fileObj) return;
                     uploadState.isUploading = true;
                     try {
-                        const res = await this.uploadFileUniversal(uploadState.fileObj, uploadState.fileData, uploadState.fileName, uploadState.mimeType, 'Materi_dan_Tugas_LMS');
+                        const res = await this.uploadFileUniversal(uploadState.fileObj, null, uploadState.fileName, uploadState.mimeType, 'Materi_dan_Tugas_LMS');
                         if (res && res.success) {
                             if (targetField === 'materi') this.materiForm.fileName = res.url;
                             if (targetField === 'tugas') this.tugasForm.link = res.url;
@@ -493,7 +819,7 @@
                             uploadState.fileObj = null; uploadState.fileData = null; uploadState.fileName = ''; uploadState.mimeType = '';
                         }
                     } catch (err) {
-                        this.showInfoList('Gagal Upload', [err.message]);
+                        this.handleApiError(err, 'Gagal Upload');
                     } finally {
                         uploadState.isUploading = false;
                     }
@@ -506,25 +832,18 @@
                         await this.deleteKelasBesertaSiswa(this.itemToDelete.id, this.itemToDelete.title);
                     } else {
                         await this.deleteRecord(this.itemToDelete.sheet, this.itemToDelete.id, () => {
-                            this.showInfoList('Sukses', ['Data berhasil dihapus.']);
+                            this.showInfoList('Sukses', ['Data (beserta lampiran terkait) berhasil dihapus.']);
                         });
                     }
                 },
                 async deleteKelasBesertaSiswa(kelasId, namaKelas) {
                     this.isLoading = true;
                     try {
-                        await fbApi.delete(`Kelas/${kelasId}`);
-                        const fbUpdates = {};
-                        (this.data.adminUsers || []).forEach(u => {
-                            if (String(u.role).toLowerCase() === 'siswa' && String(u.info).trim().toLowerCase() === String(namaKelas).trim().toLowerCase()) {
-                                fbUpdates[u.id] = null;
-                            }
-                        });
-                        if (Object.keys(fbUpdates).length > 0) await fbApi.patch('Pengguna', fbUpdates);
+                        const res = await apiClient.dbDelete('delete_kelas', { id: kelasId, namaKelas });
                         await this.loadData();
-                        this.showInfoList('Sukses', [`Kelas ${namaKelas} beserta data siswanya berhasil dihapus.`]);
+                        this.showInfoList('Sukses', [`Kelas ${namaKelas} beserta ${res.deletedStudents || 0} data siswanya berhasil dihapus.`]);
                     } catch (err) {
-                        this.showInfoList('Gagal Menghapus', [err.message]);
+                        this.handleApiError(err, 'Gagal Menghapus');
                     } finally {
                         this.isLoading = false;
                     }
@@ -532,17 +851,22 @@
                 async deleteRecord(sheet, id, cb) {
                     this.isLoading = true;
                     try {
-                        await fbApi.delete(`${sheet}/${id}`);
+                        await apiClient.dbDelete('delete_record', { collection: sheet, id });
                         await this.loadData();
                         if (cb) cb();
                     } catch (err) {
-                        this.showInfoList('Gagal Menghapus', [err.message]);
+                        this.handleApiError(err, 'Gagal Menghapus');
                     } finally {
                         this.isLoading = false;
                     }
                 },
 
-                openUserModal(u = null) { this.userForm = u ? { ...u, isEdit: true } : { id: 'U' + Date.now(), username: '', password: '', nama: '', role: 'Siswa', info: '', status: 'Aktif', isEdit: false }; this.showUserModal = true; },
+                openUserModal(u = null) {
+                    this.userForm = u
+                        ? { ...u, password: '', isEdit: true }
+                        : { id: 'U' + Date.now(), username: '', password: '', nama: '', role: 'Siswa', info: '', status: 'Aktif', isEdit: false };
+                    this.showUserModal = true;
+                },
                 openKelasModal(k = null) { this.kelasForm = k ? { ...k, isEdit: true } : { id: 'K' + Date.now(), namaKelas: '', waliKelas: '', jumlahSiswa: 0, isEdit: false }; this.showKelasModal = true; },
                 openMateriModal(m = null) {
                     this.generalUploadForm = { fileObj: null, fileData: null, fileName: '', mimeType: '', isUploading: false };
@@ -566,7 +890,7 @@
                     let targetArray = info && info.kelasTarget ? info.kelasTarget.split(',').map(s => s.trim()) : ['Semua'];
                     this.informasiForm = info ? { ...info, isEdit: true, kelasTarget: targetArray } : { id: 'I' + Date.now(), judul: '', isi: '', tanggal: today, penulis: this.userName, kelasTarget: ['Semua'], orderIndex: this.data.informasi.length, isEdit: false };
                     this.showInformasiModal = true;
-                    setTimeout(() => { let editor = document.getElementById('richTextEditor'); if (editor) editor.innerHTML = this.informasiForm.isi || ''; }, 50);
+                    setTimeout(() => { let editor = document.getElementById('richTextEditor'); if (editor) editor.innerHTML = this.sanitizeHtml(this.informasiForm.isi || ''); }, 50);
                 },
 
                 execCmd(command, value = null) { document.execCommand(command, false, value); this.updateInformasiFormIsi(); },
@@ -590,36 +914,155 @@
                 async saveInfoOrder() {
                     this.isLoading = true;
                     try {
-                        const patchData = {};
-                        this.data.informasi.forEach((rec, idx) => {
-                            rec.orderIndex = idx;
-                            patchData[rec.id] = rec;
+                        await apiClient.dbPost('reorder_info', {
+                            items: (this.data.informasi || []).map(rec => ({ id: rec.id }))
                         });
-                        await fbApi.patch('Informasi', patchData);
                         await this.loadData();
                     } catch (err) {
-                        this.showInfoList('Gagal', [err.message]);
+                        this.handleApiError(err, 'Gagal Mengurutkan');
                     } finally {
                         this.isLoading = false;
                     }
                 },
 
+                // =================================================================
+                // FILTERED LIST GETTERS (SEARCH & FILTER DI SEMUA MENU + FIX BUG)
+                // =================================================================
+                getDashboardInformasi() {
+                    const list = this.data.informasi || [];
+                    if (this.userRole === 'admin') return list;
+                    if (this.userRole === 'siswa') {
+                        return list.filter(i => this.isKelasTargetMatch(i.kelasTarget));
+                    }
+                    // Guru melihat pengumuman dari Admin/Sekolah + pengumuman miliknya sendiri
+                    const adminNames = new Set(
+                        (this.data.adminUsers || [])
+                            .filter(u => String(u.role).toLowerCase() === 'admin')
+                            .map(u => String(u.nama || '').trim().toLowerCase())
+                    );
+                    const myName = String(this.userName || '').trim().toLowerCase();
+                    return list.filter(i => {
+                        const author = String(i.penulis || '').trim().toLowerCase();
+                        return !author || author === myName || adminNames.has(author) || author.includes('admin');
+                    });
+                },
+
+                getVisibleMateri() {
+                    const list = this.data.materi || [];
+                    if (this.userRole === 'siswa') return list.filter(m => this.isKelasTargetMatch(m.kelasTarget));
+                    if (this.userRole === 'guru') return this.data.adminMateri || [];
+                    return list;
+                },
+
+                getVisibleTugas() {
+                    const list = this.data.tugas || [];
+                    if (this.userRole === 'siswa') return list.filter(t => this.isKelasTargetMatch(t.kelasTarget));
+                    if (this.userRole === 'guru') return this.data.adminTugas || [];
+                    return list;
+                },
+
+                getSiswaBelumKumpulCount() {
+                    if (this.userRole !== 'siswa') return 0;
+                    return this.getVisibleTugas().filter(t => !this.getStudentSubmission(t) && this.getStudentScore(t) === null).length;
+                },
+
+                getFilteredUsers() {
+                    const q = String(this.userSearch || '').trim().toLowerCase();
+                    return (this.data.adminUsers || []).filter(u => {
+                        if (this.userFilterRole !== 'Semua' && String(u.role || '').toLowerCase() !== this.userFilterRole.toLowerCase()) return false;
+                        if (this.userFilterStatus !== 'Semua' && String(u.status || '').toLowerCase() !== this.userFilterStatus.toLowerCase()) return false;
+                        if (this.userFilterKelas !== 'Semua' && String(u.info || '').trim().toUpperCase() !== this.userFilterKelas.toUpperCase()) return false;
+                        if (q) {
+                            const hay = `${u.nama || ''} ${u.username || ''} ${u.info || ''} ${u.role || ''}`.toLowerCase();
+                            if (!hay.includes(q)) return false;
+                        }
+                        return true;
+                    });
+                },
+
+                getFilteredMateri(isAdminView = false) {
+                    const base = isAdminView ? (this.data.adminMateri || []) : this.getVisibleMateri();
+                    const q = String(this.materiSearch || '').trim().toLowerCase();
+                    return base.filter(m => {
+                        if (this.materiFilterMapel !== 'Semua' && String(m.mapel || '') !== this.materiFilterMapel) return false;
+                        if (isAdminView && this.materiFilterKelas !== 'Semua' && !this.isKelasMatchExact(m.kelasTarget, this.materiFilterKelas)) return false;
+                        if (q) {
+                            const hay = `${m.judul || ''} ${m.deskripsi || ''} ${m.mapel || ''} ${m.guru || ''}`.toLowerCase();
+                            if (!hay.includes(q)) return false;
+                        }
+                        return true;
+                    });
+                },
+
+                getFilteredTugas(isAdminView = false) {
+                    const base = isAdminView ? (this.data.adminTugas || []) : this.getVisibleTugas();
+                    const q = String(this.tugasSearch || '').trim().toLowerCase();
+                    return base.filter(t => {
+                        if (this.tugasFilterMapel !== 'Semua' && String(t.mapel || '') !== this.tugasFilterMapel) return false;
+                        if (isAdminView && this.tugasFilterKelas !== 'Semua' && !this.isKelasMatchExact(t.kelasTarget, this.tugasFilterKelas)) return false;
+                        if (!isAdminView && this.tugasFilterStatus !== 'Semua') {
+                            const sub = this.getStudentSubmission(t);
+                            const score = this.getStudentScore(t);
+                            const kkm = Number(t.kkm || 75);
+                            if (this.tugasFilterStatus === 'belum_kumpul' && (sub || score !== null)) return false;
+                            if (this.tugasFilterStatus === 'sudah_kumpul' && !sub) return false;
+                            if (this.tugasFilterStatus === 'sudah_dinilai' && score === null) return false;
+                            if (this.tugasFilterStatus === 'remidi' && (score === null || Number(score) >= kkm)) return false;
+                        }
+                        if (q) {
+                            const hay = `${t.judul || ''} ${t.mapel || ''} ${t.guru || ''} ${t.kelasTarget || ''}`.toLowerCase();
+                            if (!hay.includes(q)) return false;
+                        }
+                        return true;
+                    });
+                },
+
+                getFilteredJadwalByHari(hari) {
+                    const q = String(this.jadwalFilterSearch || '').trim().toLowerCase();
+                    const myName = String(this.userName || '').trim().toLowerCase();
+                    return (this.data.jadwal || []).filter(j => {
+                        if (j.hari !== hari) return false;
+                        if (!this.isKelasTargetMatch(j.kelasTarget)) return false;
+                        if (this.userRole !== 'siswa') {
+                            if (this.jadwalFilterKelas !== 'Semua' && !this.isKelasMatchExact(j.kelasTarget, this.jadwalFilterKelas)) return false;
+                            if (this.userRole === 'guru' && this.jadwalOnlyMine && String(j.guru || '').trim().toLowerCase() !== myName) return false;
+                        }
+                        if (q) {
+                            const hay = `${j.mapel || ''} ${j.guru || ''} ${j.ruang || ''} ${j.kelasTarget || ''}`.toLowerCase();
+                            if (!hay.includes(q)) return false;
+                        }
+                        return true;
+                    }).sort((a, b) => String(a.jam || '').localeCompare(String(b.jam || '')));
+                },
+
+                getFilteredAdminInformasi() {
+                    const q = String(this.infoSearch || '').trim().toLowerCase();
+                    return (this.data.adminInformasi || []).filter(i => {
+                        if (this.infoFilterKelas !== 'Semua' && !this.isKelasMatchExact(i.kelasTarget, this.infoFilterKelas)) return false;
+                        if (q) {
+                            const hay = `${i.judul || ''} ${i.penulis || ''} ${i.tanggal || ''}`.toLowerCase();
+                            if (!hay.includes(q)) return false;
+                        }
+                        return true;
+                    });
+                },
+
                 getGuruBerkasTargets() {
-                    const myName = String(this.userName).trim().toLowerCase(); const myUsername = String(this.loginForm.username).trim().toLowerCase(); let targets = [];
+                    const myName = String(this.userName).trim().toLowerCase(); const myUsername = String(this.userUsername || this.loginForm.username).trim().toLowerCase(); let targets = [];
                     (this.data.jadwal || []).forEach(j => {
                         const jGuru = String(j.guru).trim().toLowerCase();
-                        if (jGuru === myName || jGuru.includes(myName) || myName.includes(jGuru) || jGuru === myUsername) {
+                        if (jGuru === myName || (myName && (jGuru.includes(myName) || myName.includes(jGuru))) || (myUsername && jGuru === myUsername)) {
                             let kelasArr = (j.kelasTarget || 'Semua').split(',').map(s => s.trim());
                             kelasArr.forEach(k => { let exists = targets.find(t => String(t.mapel).toLowerCase() === String(j.mapel).toLowerCase() && String(t.kelas).toLowerCase() === String(k).toLowerCase()); if (!exists) targets.push({ mapel: j.mapel, kelas: k, guru: j.guru }); });
                         }
                     });
                     let finalTargets = targets.map(t => {
-                        let berkas = (this.data.berkasGuru || []).find(b => (String(b.guru).trim().toLowerCase() === myName || String(b.guru).trim().toLowerCase() === myUsername) && String(b.mapel).toLowerCase() === String(t.mapel).toLowerCase() && String(b.kelasTarget).toLowerCase() === String(t.kelas).toLowerCase());
+                        let berkas = (this.data.berkasGuru || []).find(b => (String(b.guru).trim().toLowerCase() === myName || (myUsername && String(b.guru).trim().toLowerCase() === myUsername)) && String(b.mapel).toLowerCase() === String(t.mapel).toLowerCase() && String(b.kelasTarget).toLowerCase() === String(t.kelas).toLowerCase());
                         return { id: berkas ? berkas.id : '', guru: t.guru, mapel: t.mapel, kelas: t.kelas, modulAjar: berkas ? berkas.modulAjar : '', prosem: berkas ? berkas.prosem : '', prota: berkas ? berkas.prota : '', waktuUpdate: berkas ? berkas.waktuUpdate : '' };
                     });
                     (this.data.berkasGuru || []).forEach(b => {
                         const bGuru = String(b.guru).trim().toLowerCase();
-                        if (bGuru === myName || bGuru === myUsername) {
+                        if (bGuru === myName || (myUsername && bGuru === myUsername)) {
                             let exists = finalTargets.find(ft => String(ft.mapel).toLowerCase() === String(b.mapel).toLowerCase() && String(ft.kelas).toLowerCase() === String(b.kelasTarget).toLowerCase());
                             if (!exists) finalTargets.push({ id: b.id, guru: b.guru, mapel: b.mapel, kelas: b.kelasTarget, modulAjar: b.modulAjar, prosem: b.prosem, prota: b.prota, waktuUpdate: b.waktuUpdate });
                         }
@@ -641,6 +1084,10 @@
                         if (!exists) result.push({ id: b.id, guru: b.guru, mapel: b.mapel, kelas: b.kelasTarget, modulAjar: b.modulAjar, prosem: b.prosem, prota: b.prota, waktuUpdate: b.waktuUpdate });
                     });
                     if (this.adminFilterMapelBerkas !== 'Semua') result = result.filter(r => r.mapel === this.adminFilterMapelBerkas);
+                    if (this.berkasFilterStatus === 'lengkap') result = result.filter(r => r.modulAjar && r.prosem && r.prota);
+                    if (this.berkasFilterStatus === 'belum') result = result.filter(r => !(r.modulAjar && r.prosem && r.prota));
+                    const q = String(this.berkasSearch || '').trim().toLowerCase();
+                    if (q) result = result.filter(r => `${r.guru} ${r.mapel} ${r.kelas}`.toLowerCase().includes(q));
                     return result.sort((a, b) => a.mapel.localeCompare(b.mapel) || a.kelas.localeCompare(b.kelas));
                 },
 
@@ -665,37 +1112,85 @@
                 },
 
                 showInfoList(title, list) { this.infoModalTitle = title; this.infoModalList = list && list.length ? list : ['Data Kosong']; this.showInfoModal = true; },
-                openChangePasswordModal() { this.changePasswordForm = { passwordBaru: '', konfirmasiPassword: '' }; this.showChangePasswordModal = true; },
-                submitChangePassword() {
+                openChangePasswordModal() { this.changePasswordForm = { passwordLama: '', passwordBaru: '', konfirmasiPassword: '' }; this.showChangePasswordModal = true; },
+                async submitChangePassword() {
                     if (this.changePasswordForm.passwordBaru !== this.changePasswordForm.konfirmasiPassword) { this.showInfoList('Gagal', ['Konfirmasi password tidak cocok!']); return; }
                     if (this.changePasswordForm.passwordBaru.length < 6) { this.showInfoList('Gagal', ['Password minimal 6 karakter.']); return; }
-                    let currentUser = (this.data.adminUsers || []).find(u => u.id === this.userId);
-                    if (!currentUser) return;
-                    let updatedUser = { ...currentUser, password: this.changePasswordForm.passwordBaru };
-                    this.saveRecord('Pengguna', updatedUser, () => {
+                    this.isLoading = true;
+                    try {
+                        await apiClient.authPost({
+                            action: 'change_password',
+                            passwordLama: this.changePasswordForm.passwordLama,
+                            passwordBaru: this.changePasswordForm.passwordBaru
+                        });
                         this.showChangePasswordModal = false;
-                        this.showInfoList('Berhasil', ['Password berhasil diubah.']);
-                        this.loginForm.password = this.changePasswordForm.passwordBaru;
-                    });
+                        this.showInfoList('Berhasil', ['Password berhasil diubah dan dienkripsi.']);
+                    } catch (err) {
+                        this.handleApiError(err, 'Gagal Ubah Password');
+                    } finally {
+                        this.isLoading = false;
+                    }
                 },
 
                 openDetailMateri(materi) { this.selectedMateri = materi; this.showDetailMateriModal = true; },
-                getTingkatKelas(info) { return !info ? 'Semua' : String(info).toUpperCase().trim(); },
                 getJumlahSiswaKelas(namaKelas) { if (!namaKelas || !this.data.adminUsers) return 0; return this.data.adminUsers.filter(u => String(u.role).toLowerCase() === 'siswa' && String(u.info).trim().toLowerCase() === String(namaKelas).trim().toLowerCase()).length; },
-                isKelasTargetMatch(targetStr) { if (this.userRole !== 'siswa' || !targetStr) return true; let arr = targetStr.split(',').map(s => s.trim().toUpperCase()); if (arr.includes('SEMUA')) return true; return arr.includes(this.getTingkatKelas(this.userInfo)); },
 
-                getStudentsForGrading() { if (!this.activeTaskForGrading) return []; return (this.data.adminUsers || []).filter(u => String(u.role).toLowerCase() === 'siswa' && (this.activeTaskForGrading.kelasTarget.includes('Semua') || this.activeTaskForGrading.kelasTarget.includes(this.getTingkatKelas(u.info)))); },
+                // =================================================================
+                // PENILAIAN & PENGUMPULAN ATOMIC (ANTI RACE-CONDITION)
+                // =================================================================
+                parseJsonMapSafe(val) {
+                    if (!val) return {};
+                    if (typeof val === 'object' && !Array.isArray(val)) return { ...val };
+                    if (typeof val === 'string') {
+                        try {
+                            const parsed = JSON.parse(val);
+                            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+                        } catch {}
+                    }
+                    return {};
+                },
+
+                getMergedGrades(tugas) {
+                    if (!tugas) return {};
+                    return { ...this.parseJsonMapSafe(tugas.nilai), ...this.parseJsonMapSafe(tugas.nilaiMap) };
+                },
+
+                getMergedSubmissions(tugas) {
+                    if (!tugas) return {};
+                    return { ...this.parseJsonMapSafe(tugas.pengumpulan), ...this.parseJsonMapSafe(tugas.pengumpulanMap) };
+                },
+
+                getStudentsForTask(tugas) {
+                    if (!tugas) return [];
+                    return (this.data.adminUsers || [])
+                        .filter(u => String(u.role).toLowerCase() === 'siswa' && this.isKelasMatchExact(tugas.kelasTarget, u.info))
+                        .sort((a, b) => String(a.info || '').localeCompare(String(b.info || ''), 'id', { numeric: true }) || String(a.nama || '').localeCompare(String(b.nama || ''), 'id'));
+                },
+
+                getTaskProgressSummary(tugas) {
+                    const students = this.getStudentsForTask(tugas);
+                    const subs = this.getMergedSubmissions(tugas);
+                    const grades = this.getMergedGrades(tugas);
+                    const submitted = students.filter(s => Boolean(subs[s.id])).length;
+                    const graded = students.filter(s => grades[s.id] !== undefined && grades[s.id] !== '').length;
+                    return { total: students.length, submitted, graded };
+                },
+
+                getStudentsForGrading() { return this.getStudentsForTask(this.activeTaskForGrading); },
                 openKelolaNilai(tugas) {
-                    this.activeTaskForGrading = tugas; let parsedGrades = {}; try { parsedGrades = tugas.nilai ? JSON.parse(tugas.nilai) : {}; } catch (e) {}
-                    let students = this.getStudentsForGrading(); let formGrades = {}; students.forEach(s => { formGrades[s.id] = parsedGrades[s.id] !== undefined ? parsedGrades[s.id] : ''; });
-                    this.studentGrades = formGrades; this.showNilaiModal = true;
+                    this.activeTaskForGrading = tugas;
+                    const parsedGrades = this.getMergedGrades(tugas);
+                    const students = this.getStudentsForGrading();
+                    const formGrades = {};
+                    students.forEach(s => { formGrades[s.id] = parsedGrades[s.id] !== undefined ? parsedGrades[s.id] : ''; });
+                    this.studentGrades = formGrades;
+                    this.showNilaiModal = true;
                 },
                 handlePasteNilai(e, startIndex) {
                     const pastedData = (e.clipboardData || window.clipboardData).getData('text');
                     if (!pastedData) return;
                     e.preventDefault();
 
-                    // Hapus satu baris kosong terakhir bawaan clipboard Excel agar tidak menghapus nilai baris berikutnya
                     const cleanedText = pastedData.replace(/\r?\n$/, '');
                     const lines = cleanedText.split(/\r\n|\n|\r/);
                     const students = this.getStudentsForGrading();
@@ -706,7 +1201,6 @@
                         const studentId = students[startIndex + i].id;
                         const rawLine = lines[i];
 
-                        // Jika menyalin beberapa kolom dari Excel (dipisah Tab), ambil sel terakhir yang berisi teks
                         const cols = rawLine.split('\t').map(c => c.trim().replace(/^["']|["']$/g, ''));
                         const nonEmptyCols = cols.filter(c => c !== '');
                         let cellVal = nonEmptyCols.length > 0 ? nonEmptyCols[nonEmptyCols.length - 1] : '';
@@ -714,7 +1208,6 @@
                         if (cellVal === '' || cellVal === '-') {
                             updatedGrades[studentId] = '';
                         } else {
-                            // Dukung format desimal koma Indonesia (misal 85,5 -> 85.5)
                             const normalized = cellVal.replace(',', '.');
                             if (!isNaN(normalized) && normalized !== '') {
                                 updatedGrades[studentId] = Number(normalized);
@@ -724,19 +1217,22 @@
 
                     this.studentGrades = updatedGrades;
                 },
-                saveNilai() {
-                    let cleanedGrades = {};
-                    for (let id in this.studentGrades) {
-                        const raw = this.studentGrades[id];
-                        if (raw !== '' && raw !== null && raw !== undefined) {
-                            const normalized = String(raw).trim().replace(',', '.');
-                            if (normalized !== '' && !isNaN(normalized)) {
-                                cleanedGrades[id] = Number(normalized);
-                            }
-                        }
+                async saveNilai() {
+                    if (!this.activeTaskForGrading) return;
+                    this.isLoading = true;
+                    try {
+                        await apiClient.dbPost('save_grades', {
+                            tugasId: this.activeTaskForGrading.id,
+                            grades: this.studentGrades
+                        });
+                        await this.loadData();
+                        this.showNilaiModal = false;
+                        this.showInfoList('Sukses', ['Rekap nilai berhasil disimpan secara atomik.']);
+                    } catch (err) {
+                        this.handleApiError(err, 'Gagal Simpan Nilai');
+                    } finally {
+                        this.isLoading = false;
                     }
-                    this.activeTaskForGrading.nilai = JSON.stringify(cleanedGrades);
-                    this.saveRecord('Tugas', this.activeTaskForGrading, () => { this.showNilaiModal = false; this.showInfoList('Sukses', ['Rekap nilai berhasil disimpan.']); });
                 },
                 exportNilaiExcel() {
                     if (!this.activeTaskForGrading) return;
@@ -745,7 +1241,7 @@
                         const sub = this.getSubmissionForStudent(s.id);
                         return {
                             No: i + 1,
-                            Username_NIS: s.username,
+                            Username_NIS: s.username || '-',
                             Nama_Siswa: s.nama,
                             Kelas: s.info || '-',
                             Nilai: this.studentGrades[s.id] !== '' ? this.studentGrades[s.id] : 'Belum Dinilai',
@@ -759,14 +1255,13 @@
                     XLSX.writeFile(wb, `Rekap_Nilai_${safeTitle}.xlsx`);
                 },
                 exportUsersExcel() {
-                    const rows = (this.data.adminUsers || []).map((u, i) => ({
+                    const rows = this.getFilteredUsers().map((u, i) => ({
                         No: i + 1,
                         ID: u.id,
-                        Username: u.username,
-                        Password: u.password,
+                        Username: u.username || '-',
                         Nama: u.nama,
                         Role: u.role,
-                        Info_Kelas: u.info,
+                        Info_Kelas: u.info || '-',
                         Status: u.status
                     }));
                     const ws = XLSX.utils.json_to_sheet(rows);
@@ -777,7 +1272,7 @@
                 async backupDatabaseJSON() {
                     this.isLoading = true;
                     try {
-                        const allData = await fbApi.get('');
+                        const allData = await apiClient.dbGet('backup');
                         const blob = new Blob([JSON.stringify(allData, null, 2)], { type: 'application/json' });
                         const url = URL.createObjectURL(blob);
                         const a = document.createElement('a');
@@ -788,70 +1283,202 @@
                         a.remove();
                         URL.revokeObjectURL(url);
                     } catch (err) {
-                        this.showInfoList('Gagal Backup', [err.message]);
+                        this.handleApiError(err, 'Gagal Backup');
                     } finally {
                         this.isLoading = false;
                     }
                 },
-
-                getStudentScore(tugas) { try { let grades = tugas.nilai ? JSON.parse(tugas.nilai) : {}; return grades[this.getMyId()] !== undefined ? grades[this.getMyId()] : null; } catch (e) { return null; } },
-                getStudentSubmission(tugas) { try { let p = tugas.pengumpulan ? JSON.parse(tugas.pengumpulan) : {}; return p[this.getMyId()] || null; } catch (e) { return null; } },
-                getSubmissionForStudent(studentId) { if (!this.activeTaskForGrading) return null; try { let p = this.activeTaskForGrading.pengumpulan ? JSON.parse(this.activeTaskForGrading.pengumpulan) : {}; return p[studentId] || null; } catch (e) { return null; } },
-                isDeadlinePassed(deadlineStr) { if (!deadlineStr) return false; const today = new Date(); today.setHours(0, 0, 0, 0); const deadlineDate = new Date(deadlineStr); deadlineDate.setHours(0, 0, 0, 0); return today > deadlineDate; },
-                openUploadTugasModal(tugas) { this.uploadTugasForm = { tugasId: tugas.id, fileObj: null, fileData: null, fileName: '', mimeType: '', isUploading: false }; this.showUploadTugasModal = true; },
-
-                handleTugasFileUpload(e) {
+                handleRestoreFileSelect(e) {
                     const f = e.target.files[0]; if (!f) return;
-                    const maxMB = (this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset) ? 25 : 2;
-                    if (f.size > maxMB * 1024 * 1024) {
-                        this.showInfoList('File Terlalu Besar', [`Maksimal ukuran file saat ini adalah ${maxMB}MB.`]);
-                        return;
-                    }
-                    this.uploadTugasForm.fileObj = f;
-                    this.uploadTugasForm.fileName = f.name;
-                    this.uploadTugasForm.mimeType = f.type || 'application/octet-stream';
+                    this.restoreForm.fileName = f.name;
                     const reader = new FileReader();
-                    reader.onload = (ev) => { this.uploadTugasForm.fileData = ev.target.result; };
-                    reader.readAsDataURL(f);
+                    reader.onload = (ev) => {
+                        try {
+                            const parsed = JSON.parse(ev.target.result);
+                            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                                throw new Error('Struktur JSON bukan objek database.');
+                            }
+                            const keys = Object.keys(parsed);
+                            this.restoreForm.data = parsed;
+                            this.restoreForm.summary = `Koleksi terdeteksi (${keys.length}): ${keys.join(', ')}`;
+                        } catch (err) {
+                            this.restoreForm.data = null;
+                            this.restoreForm.summary = '';
+                            this.showInfoList('File JSON Tidak Valid', [err.message]);
+                        }
+                    };
+                    reader.readAsText(f);
+                },
+                async executeRestoreJSON() {
+                    if (!this.restoreForm.data) return;
+                    this.restoreForm.isRestoring = true;
+                    try {
+                        const res = await apiClient.dbPost('restore_backup', { backup: this.restoreForm.data });
+                        this.showRestoreModal = false;
+                        this.restoreForm = { fileName: '', data: null, summary: '', isRestoring: false };
+                        await this.loadData();
+                        this.showInfoList('Restore Berhasil', [`Koleksi dipulihkan: ${(res.restoredNodes || []).join(', ')}`]);
+                    } catch (err) {
+                        this.handleApiError(err, 'Gagal Restore');
+                    } finally {
+                        this.restoreForm.isRestoring = false;
+                    }
+                },
+
+                getStudentScore(tugas) {
+                    const grades = this.getMergedGrades(tugas);
+                    const myId = this.getMyId();
+                    return grades[myId] !== undefined && grades[myId] !== '' ? grades[myId] : null;
+                },
+                getStudentSubmission(tugas) {
+                    const subs = this.getMergedSubmissions(tugas);
+                    return subs[this.getMyId()] || null;
+                },
+                getSubmissionForStudent(studentId) {
+                    if (!this.activeTaskForGrading) return null;
+                    const subs = this.getMergedSubmissions(this.activeTaskForGrading);
+                    return subs[studentId] || null;
+                },
+                isDeadlinePassed(deadlineStr) {
+                    if (!deadlineStr) return false;
+                    const now = new Date();
+                    const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                    const m = String(deadlineStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+                    if (m) return todayYmd > `${m[1]}-${m[2]}-${m[3]}`;
+                    const dl = new Date(deadlineStr);
+                    if (isNaN(dl.getTime())) return false;
+                    const dlYmd = `${dl.getFullYear()}-${String(dl.getMonth() + 1).padStart(2, '0')}-${String(dl.getDate()).padStart(2, '0')}`;
+                    return todayYmd > dlYmd;
+                },
+                openUploadTugasModal(tugas) {
+                    this.uploadTugasForm = {
+                        tugasId: tugas.id,
+                        tugasJudul: tugas.judul || '',
+                        fileObj: null,
+                        fileData: null,
+                        fileName: '',
+                        mimeType: '',
+                        fileSizeText: '',
+                        compressedInfo: '',
+                        statusText: '',
+                        errorText: '',
+                        isPreparing: false,
+                        isUploading: false
+                    };
+                    this.showUploadTugasModal = true;
+                    setTimeout(() => {
+                        const inp = document.getElementById('inputUploadTugasFile');
+                        if (inp) inp.value = '';
+                    }, 30);
+                },
+
+                async handleTugasFileUpload(e) {
+                    const f = e.target.files[0];
+                    if (!f) return;
+                    this.uploadTugasForm.errorText = '';
+                    this.uploadTugasForm.compressedInfo = '';
+                    this.uploadTugasForm.fileObj = null;
+                    this.uploadTugasForm.fileData = null;
+
+                    try {
+                        if (f.size === 0) {
+                            this.uploadTugasForm.errorText = 'File kosong (0 KB) atau belum selesai diunduh dari cloud. Pastikan file tersimpan di perangkat lalu coba lagi.';
+                            return;
+                        }
+
+                        const hasCloudinary = Boolean(this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset);
+                        const isImg = this.isCompressibleImage(f);
+
+                        if (f.size > 25 * 1024 * 1024) {
+                            this.uploadTugasForm.errorText = `File terlalu besar (${this.formatFileSize(f.size)}). Maksimal 25MB.`;
+                            return;
+                        }
+
+                        let readyFile = f;
+                        if (isImg && f.size > 700 * 1024) {
+                            this.uploadTugasForm.isPreparing = true;
+                            this.uploadTugasForm.fileName = f.name;
+                            this.uploadTugasForm.statusText = 'Mengompres foto agar cepat terunggah...';
+                            const comp = await this.compressImageIfNeeded(f, hasCloudinary ? 2.5 * 1024 * 1024 : 1.4 * 1024 * 1024);
+                            readyFile = comp.file;
+                            if (comp.compressed) {
+                                this.uploadTugasForm.compressedInfo = `Otomatis diperkecil: ${this.formatFileSize(comp.originalSize)} → ${this.formatFileSize(comp.finalSize)}`;
+                            }
+                        }
+
+                        if (!hasCloudinary && readyFile.size > 3 * 1024 * 1024) {
+                            this.uploadTugasForm.errorText = `Ukuran file (${this.formatFileSize(readyFile.size)}) melebihi batas 3MB. Perkecil ukuran PDF/dokumen (misal via ilovepdf/kompresor) atau hubungi Guru/Admin.`;
+                            this.uploadTugasForm.fileName = '';
+                            return;
+                        }
+
+                        this.uploadTugasForm.fileObj = readyFile;
+                        this.uploadTugasForm.fileName = readyFile.name;
+                        this.uploadTugasForm.mimeType = readyFile.type || 'application/octet-stream';
+                        this.uploadTugasForm.fileSizeText = this.formatFileSize(readyFile.size);
+                        this.uploadTugasForm.fileData = 'ready';
+                    } catch (err) {
+                        this.uploadTugasForm.errorText = err.message || 'Gagal memproses file yang dipilih.';
+                    } finally {
+                        this.uploadTugasForm.isPreparing = false;
+                        this.uploadTugasForm.statusText = '';
+                        e.target.value = '';
+                    }
                 },
 
                 async processUploadTugas() {
-                    if (!this.uploadTugasForm.fileData) return;
+                    if (!this.uploadTugasForm.fileObj || this.uploadTugasForm.isUploading || this.uploadTugasForm.isPreparing) return;
                     this.uploadTugasForm.isUploading = true;
+                    this.uploadTugasForm.errorText = '';
+                    this.uploadTugasForm.statusText = 'Memulai upload file...';
                     try {
                         const res = await this.uploadFileUniversal(
                             this.uploadTugasForm.fileObj,
-                            this.uploadTugasForm.fileData,
+                            null,
                             this.uploadTugasForm.fileName,
                             this.uploadTugasForm.mimeType,
-                            'Pengumpulan_Tugas_LMS'
+                            'Pengumpulan_Tugas_LMS',
+                            (msg) => { this.uploadTugasForm.statusText = msg; }
                         );
                         if (res && res.success) {
-                            let tugasIdx = this.data.tugas.findIndex(t => t.id === this.uploadTugasForm.tugasId);
-                            let tugas = { ...this.data.tugas[tugasIdx] };
-                            let pengumpulan = {};
-                            try { pengumpulan = tugas.pengumpulan ? JSON.parse(tugas.pengumpulan) : {}; } catch (e) {}
-                            pengumpulan[this.getMyId()] = {
+                            this.uploadTugasForm.statusText = 'Menyimpan bukti pengumpulan...';
+                            const finalFileName = res.fileName || this.uploadTugasForm.fileName;
+                            const submitRes = await apiClient.dbPost('submit_task', {
+                                tugasId: this.uploadTugasForm.tugasId,
                                 url: res.url,
-                                name: this.uploadTugasForm.fileName,
-                                date: new Date().toLocaleDateString('id-ID')
-                            };
-                            tugas.pengumpulan = JSON.stringify(pengumpulan);
-                            await this.saveRecord('Tugas', tugas, () => {
-                                this.showUploadTugasModal = false;
-                                this.showInfoList('Berhasil', ['Jawaban tugas berhasil diunggah.']);
+                                name: finalFileName
                             });
+
+                            // Update state lokal segera agar tidak gagal walau refresh latar melambat
+                            const tugasIdx = (this.data.tugas || []).findIndex(t => t.id === this.uploadTugasForm.tugasId);
+                            if (tugasIdx > -1 && submitRes && submitRes.submission) {
+                                const target = this.data.tugas[tugasIdx];
+                                if (!target.pengumpulanMap || typeof target.pengumpulanMap !== 'object') {
+                                    target.pengumpulanMap = {};
+                                }
+                                target.pengumpulanMap[this.getMyId()] = submitRes.submission;
+                            }
+
+                            this.showUploadTugasModal = false;
+                            this.showInfoList('Berhasil', [`Jawaban "${finalFileName}" berhasil diunggah dan tersimpan.`]);
+                            this.loadData().catch(() => {});
                         }
                     } catch (err) {
-                        this.showInfoList('Error Upload', [err.message]);
+                        if (err && err.status === 401) {
+                            this.showUploadTugasModal = false;
+                            this.handleApiError(err, 'Sesi Berakhir');
+                        } else {
+                            this.uploadTugasForm.errorText = err?.message || 'Gagal mengunggah file. Periksa koneksi internet lalu coba lagi.';
+                        }
                     } finally {
                         this.uploadTugasForm.isUploading = false;
+                        this.uploadTugasForm.statusText = '';
                     }
                 },
 
-                getMateriList() { let list = this.data.materi || []; if (this.userRole === 'guru') list = list.filter(m => String(m.guru || '').trim().toLowerCase() === String(this.userName).trim().toLowerCase()); return list.map(m => m.judul); },
-                getTugasPendingList() { let list = this.data.tugas || []; if (this.userRole === 'guru') list = list.filter(t => String(t.guru || t.siswa || '').trim().toLowerCase() === String(this.userName).trim().toLowerCase()); return list.filter(t => t.status !== 'Selesai').map(t => t.judul); },
-                getSiswaAktifList() { return (this.data.adminUsers || []).filter(u => String(u.role).toLowerCase() === 'siswa' && String(u.status).toLowerCase() === 'aktif').map(u => u.nama); },
+                getMateriList() { return this.getVisibleMateri().map(m => `${m.mapel} — ${m.judul}`); },
+                getTugasPendingList() { return this.getVisibleTugas().map(t => `${t.mapel} — ${t.judul} (DL: ${t.deadline || '-'})`); },
+                getSiswaAktifList() { return (this.data.adminUsers || []).filter(u => String(u.role).toLowerCase() === 'siswa' && String(u.status).toLowerCase() === 'aktif').map(u => `${u.nama} (${u.info || '-'})`); },
                 getGuruAktifList() { return (this.data.adminUsers || []).filter(u => String(u.role).toLowerCase() === 'guru' && String(u.status).toLowerCase() === 'aktif').map(u => u.nama); },
 
                 handleFileUpload(e) { const f = e.target.files[0]; if (!f) return; this.uploadForm.fileName = f.name; const r = new FileReader(); r.onload = (ev) => { const wb = XLSX.read(new Uint8Array(ev.target.result), { type: 'array' }); const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]); this.uploadForm.fileData = data.map(x => ({ nis: String(x.NIS || x.nis || ''), nama: String(x.NAMA || x.nama || '') })).filter(x => x.nis && x.nama); }; r.readAsArrayBuffer(f); },
@@ -859,18 +1486,21 @@
                     if (!this.uploadForm.fileData || !this.uploadForm.fileData.length) return;
                     this.uploadForm.isUploading = true;
                     try {
-                        const patchData = {};
-                        const ts = Date.now();
-                        this.uploadForm.fileData.forEach((s, i) => {
-                            const id = 'U' + ts + i;
-                            patchData[id] = { id, username: s.nis, password: 'siswa123', nama: s.nama, role: 'Siswa', info: this.uploadForm.kelas, status: 'Aktif' };
-                        });
-                        await fbApi.patch('Pengguna', patchData);
+                        const users = this.uploadForm.fileData.map(s => ({
+                            username: s.nis,
+                            password: 'siswa123',
+                            nama: s.nama,
+                            role: 'Siswa',
+                            info: this.uploadForm.kelas,
+                            status: 'Aktif'
+                        }));
+                        const res = await apiClient.dbPost('import_users', { users });
                         this.showUploadModal = false;
+                        this.uploadForm = { kelas: '', fileName: '', fileData: null, isUploading: false };
                         await this.loadData();
-                        this.showInfoList('Sukses', [`${this.uploadForm.fileData.length} data siswa berhasil diimpor ke Firebase.`]);
+                        this.showInfoList('Sukses', [`${res.imported || 0} siswa berhasil diimpor (${res.skipped || 0} duplikat/kosong dilewati).`]);
                     } catch (err) {
-                        this.showInfoList('Gagal Impor', [err.message]);
+                        this.handleApiError(err, 'Gagal Impor');
                     } finally {
                         this.uploadForm.isUploading = false;
                     }
@@ -881,39 +1511,46 @@
                     if (!this.uploadUserForm.fileData || !this.uploadUserForm.fileData.length) return;
                     this.uploadUserForm.isUploading = true;
                     try {
-                        const patchData = {};
-                        const ts = Date.now();
-                        this.uploadUserForm.fileData.forEach((u, i) => {
-                            const id = 'U' + ts + i;
-                            patchData[id] = { id, ...u };
-                        });
-                        await fbApi.patch('Pengguna', patchData);
+                        const res = await apiClient.dbPost('import_users', { users: this.uploadUserForm.fileData });
                         this.showUploadUserModal = false;
+                        this.uploadUserForm = { fileName: '', fileData: null, isUploading: false };
                         await this.loadData();
-                        this.showInfoList('Sukses', [`${this.uploadUserForm.fileData.length} pengguna berhasil diimpor ke Firebase.`]);
+                        this.showInfoList('Sukses', [`${res.imported || 0} pengguna berhasil diimpor (${res.skipped || 0} duplikat/kosong dilewati).`]);
                     } catch (err) {
-                        this.showInfoList('Gagal Impor', [err.message]);
+                        this.handleApiError(err, 'Gagal Impor');
                     } finally {
                         this.uploadUserForm.isUploading = false;
                     }
                 },
 
-                logout() {
+                forceLocalLogout() {
+                    this.stopMessagePolling();
                     this.isLoggedIn = false;
+                    this.userId = '';
+                    this.userRole = '';
+                    this.userName = '';
+                    this.userInfo = '';
+                    this.userUsername = '';
+                    this.activeChatUser = null;
                     this.activeTab = 'dashboard';
                     this.showLogoutModal = false;
                     this.loginFieldsUnlocked = false;
                     this.loginForm = { username: '', password: '' };
                     this.loginError = '';
-                    if (this.chatEventSource) this.chatEventSource.close();
+                    try { sessionStorage.removeItem('lms_active_tab'); } catch {}
+                },
+
+                async logout() {
+                    try { await apiClient.authLogout(); } catch {}
+                    this.forceLocalLogout();
                 },
                 getMenuLabel(id) { return this.menuItems.find(m => m.id === id)?.label || 'Menu'; },
-                getMyId() { return this.userId || (this.data.adminUsers.find(u => String(u.username) === String(this.loginForm.username)) || {}).id; },
+                getMyId() { return String(this.userId || ''); },
 
                 getUnreadTotal() { let myId = String(this.getMyId()); return (this.data.pesan || []).filter(p => String(p.penerimaId) === myId && p.isRead !== 'true').length; },
                 getChatUsers() {
                     let myId = String(this.getMyId()); let search = this.chatSearch.toLowerCase();
-                    return (this.data.adminUsers || []).filter(u => String(u.id) !== myId && u.nama.toLowerCase().includes(search)).map(u => {
+                    return (this.data.adminUsers || []).filter(u => String(u.id) !== myId && `${u.nama || ''} ${u.info || ''} ${u.role || ''}`.toLowerCase().includes(search)).map(u => {
                         let uId = String(u.id);
                         let msgs = (this.data.pesan || []).filter(p => (String(p.pengirimId) === uId && String(p.penerimaId) === myId) || (String(p.pengirimId) === myId && String(p.penerimaId) === uId)).sort((a, b) => new Date(a.waktu) - new Date(b.waktu));
                         let lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
@@ -926,54 +1563,70 @@
                 async markChatReadBackground(senderId) {
                     let myId = String(this.getMyId());
                     let sId = String(senderId);
-                    let patchData = {};
+                    let hasUnread = false;
                     (this.data.pesan || []).forEach(p => {
                         if (String(p.pengirimId) === sId && String(p.penerimaId) === myId && p.isRead !== 'true') {
                             p.isRead = 'true';
-                            patchData[`${p.id}/isRead`] = 'true';
+                            hasUnread = true;
                         }
                     });
-                    if (Object.keys(patchData).length > 0) {
-                        try { await fbApi.patch('Pesan', patchData); } catch (e) {}
+                    if (hasUnread) {
+                        try { await apiClient.dbPost('chat_mark_read', { senderId: sId }); } catch (e) {}
                     }
                 },
                 async sendMessage() {
                     if (!this.chatMessage.trim() || !this.activeChatUser) return;
-                    let myId = this.getMyId();
-                    let newMsg = { id: 'P' + Date.now() + Math.floor(Math.random() * 100), pengirimId: myId, penerimaId: this.activeChatUser.id, pesan: this.chatMessage.trim(), waktu: new Date().toISOString(), isRead: 'false' };
+                    const text = this.chatMessage.trim();
                     this.chatMessage = '';
-                    this.scrollToBottom();
-                    try { await fbApi.put(`Pesan/${newMsg.id}`, newMsg); } catch (err) { this.showInfoList('Gagal Kirim', [err.message]); }
+                    try {
+                        const res = await apiClient.dbPost('chat_send', {
+                            penerimaId: this.activeChatUser.id,
+                            pesan: text
+                        });
+                        if (res && res.message) {
+                            this.data.pesan.push(res.message);
+                            this.scrollToBottom();
+                        }
+                    } catch (err) {
+                        this.chatMessage = text;
+                        this.handleApiError(err, 'Gagal Kirim');
+                    }
                 },
                 scrollToBottom() { setTimeout(() => { let box = document.getElementById('chatContainer'); if (box) box.scrollTop = box.scrollHeight; }, 100); },
                 handleChatFileUpload(e) {
                     const f = e.target.files[0]; if (!f) return;
-                    const maxMB = (this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset) ? 10 : 2;
-                    if (f.size > maxMB * 1024 * 1024) { this.showInfoList('File Terlalu Besar', [`Maksimal ukuran file Chat saat ini adalah ${maxMB}MB.`]); return; }
+                    const hasCloudinary = Boolean(this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset);
+                    const isImg = this.isCompressibleImage(f);
+                    const maxMB = (hasCloudinary || isImg) ? 15 : 3;
+                    if (f.size === 0) { this.showInfoList('File Kosong', ['File tidak valid (0 KB).']); e.target.value = ''; return; }
+                    if (f.size > maxMB * 1024 * 1024) { this.showInfoList('File Terlalu Besar', [`Maksimal ukuran file Chat saat ini adalah ${maxMB}MB.`]); e.target.value = ''; return; }
                     this.chatUpload.fileObj = f;
                     this.chatUpload.fileName = f.name;
                     this.chatUpload.mimeType = f.type || 'application/octet-stream';
-                    const reader = new FileReader();
-                    reader.onload = (ev) => { this.chatUpload.fileData = ev.target.result; this.processChatUpload(); };
-                    reader.readAsDataURL(f);
                     e.target.value = '';
+                    this.processChatUpload();
                 },
                 async processChatUpload() {
                     this.chatUpload.isUploading = true;
                     try {
-                        const res = await this.uploadFileUniversal(this.chatUpload.fileObj, this.chatUpload.fileData, this.chatUpload.fileName, this.chatUpload.mimeType, 'Chat_LMS');
-                        if (res && res.success) await this.sendChatFile(res.url, this.chatUpload.fileName, this.chatUpload.mimeType);
+                        const res = await this.uploadFileUniversal(this.chatUpload.fileObj, null, this.chatUpload.fileName, this.chatUpload.mimeType, 'Chat_LMS');
+                        if (res && res.success) await this.sendChatFile(res.url, res.fileName || this.chatUpload.fileName, this.chatUpload.mimeType);
                     } catch (err) {
-                        this.showInfoList('Gagal Upload', [err.message]);
+                        this.handleApiError(err, 'Gagal Upload');
                     } finally {
                         this.chatUpload = { fileObj: null, fileData: null, fileName: '', mimeType: '', isUploading: false };
                     }
                 },
                 async sendChatFile(url, filename, mimetype) {
                     let msgText = `FILE::${url}::${filename}::${mimetype}`;
-                    let newMsg = { id: 'P' + Date.now() + Math.floor(Math.random() * 100), pengirimId: this.getMyId(), penerimaId: this.activeChatUser.id, pesan: msgText, waktu: new Date().toISOString(), isRead: 'false' };
-                    this.scrollToBottom();
-                    await fbApi.put(`Pesan/${newMsg.id}`, newMsg);
+                    const res = await apiClient.dbPost('chat_send', {
+                        penerimaId: this.activeChatUser.id,
+                        pesan: msgText
+                    });
+                    if (res && res.message) {
+                        this.data.pesan.push(res.message);
+                        this.scrollToBottom();
+                    }
                 },
                 parseChatMessage(pesan) { if (pesan && typeof pesan === 'string' && pesan.startsWith('FILE::')) { let parts = pesan.split('::'); return { isFile: true, url: parts[1], name: parts[2], mime: parts[3] || '' }; } return { isFile: false, text: pesan }; },
                 async clearChatHistoryUI() {
@@ -982,27 +1635,19 @@
                     const myId = String(this.getMyId());
                     const otherId = String(this.activeChatUser.id);
                     try {
-                        const patchData = {};
-                        (this.data.pesan || []).forEach(p => {
-                            const pPengirim = String(p.pengirimId);
-                            const pPenerima = String(p.penerimaId);
-                            if ((pPengirim === myId && pPenerima === otherId) || (pPengirim === otherId && pPenerima === myId)) {
-                                if (p.id) patchData[p.id] = null;
-                            }
-                        });
-                        if (Object.keys(patchData).length === 0) {
+                        const res = await apiClient.dbPost('chat_clear', { otherId });
+                        if (!res.deleted) {
                             this.showInfoList('Info', ['Tidak ada riwayat percakapan untuk dihapus.']);
                             return;
                         }
-                        await fbApi.patch('Pesan', patchData);
                         this.data.pesan = (this.data.pesan || []).filter(p => {
                             const pPengirim = String(p.pengirimId);
                             const pPenerima = String(p.penerimaId);
                             return !((pPengirim === myId && pPenerima === otherId) || (pPengirim === otherId && pPenerima === myId));
                         });
-                        this.showInfoList('Sukses', ['Riwayat percakapan berhasil dihapus.']);
+                        this.showInfoList('Sukses', ['Riwayat percakapan beserta file lampirannya berhasil dihapus.']);
                     } catch (err) {
-                        this.showInfoList('Gagal', [err.message]);
+                        this.handleApiError(err, 'Gagal Hapus Riwayat');
                     } finally {
                         this.isLoading = false;
                     }
@@ -1035,6 +1680,9 @@
             </div>
             
             <h2 class="text-base font-bold text-slate-800 mb-5">Masuk Portal LMS</h2>
+            <div x-show="apiWarning" class="mb-5 bg-amber-50 border border-amber-200 text-amber-800 p-3 rounded-lg text-[12px] flex items-start font-medium" style="display: none;">
+                <i class="ph-fill ph-warning-circle text-lg mr-2 shrink-0 mt-0.5"></i><span x-text="apiWarning"></span>
+            </div>
             <div x-show="loginError" class="mb-5 bg-[#fce8e8] text-[#c81e1e] p-3 rounded-lg text-[13px] flex items-center font-medium" style="display: none;">
                 <i class="ph-fill ph-x-circle text-lg mr-2 shrink-0"></i><span x-text="loginError"></span>
             </div>
@@ -1069,6 +1717,7 @@
                     <img :src="data.settings.logoUrl" alt="Logo Institusi" class="h-16 w-auto logo-maintain mb-3 drop-shadow-md rounded-lg">
                 </template>
                 <h1 class="text-[15px] font-black tracking-tight text-white leading-tight whitespace-nowrap">Sistem Akademik <span class="text-[#10b981]">Terpadu</span></h1>
+                <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1" x-text="(data.settings.tahunAjaran || '') + ' • ' + (data.settings.semester || '')"></p>
             </div>
             
             <div class="p-5 overflow-y-auto custom-scrollbar flex-1">
@@ -1076,7 +1725,7 @@
                 <nav class="space-y-1">
                     <template x-for="item in menuItems" :key="item.id">
                         <button x-show="(item.roles || []).includes(userRole)" 
-                            @click="activeTab = item.id; mobileMenuOpen = false" 
+                            @click="setActiveTab(item.id)" 
                             :class="activeTab === item.id ? 'bg-[#1e3a8a] text-white shadow-lg shadow-blue-900/30' : 'text-slate-400 hover:bg-slate-800 hover:text-white'"
                             class="w-full flex items-center px-4 py-3 rounded-xl transition-all duration-150 text-left mb-1">
                             <i :class="item.icon" class="text-lg mr-3"></i>
@@ -1085,6 +1734,14 @@
                                 <span class="bg-red-500 text-white text-[9px] font-black px-2 py-0.5 rounded-full shadow-md animate-bounce" x-text="getUnreadTotal()"></span>
                             </template>
                         </button>
+                    </template>
+                    <template x-if="data.settings.linkWebKimia && (data.settings.linkWebKimia.startsWith('http://') || data.settings.linkWebKimia.startsWith('https://'))">
+                        <a :href="data.settings.linkWebKimia" target="_blank" rel="noopener noreferrer"
+                            class="w-full flex items-center px-4 py-3 rounded-xl transition-all duration-150 text-left mt-3 bg-emerald-900/40 text-emerald-300 hover:bg-[#10b981] hover:text-white border border-emerald-700/40">
+                            <i class="ph-fill ph-flask text-lg mr-3"></i>
+                            <span class="text-xs font-semibold whitespace-nowrap flex-1">Portal Web Kimia</span>
+                            <i class="ph-bold ph-arrow-square-out text-sm opacity-75"></i>
+                        </a>
                     </template>
                 </nav>
             </div>
@@ -1143,12 +1800,15 @@
                         </div>
                         <div class="grid grid-cols-2 md:grid-cols-4 gap-5 mb-8">
                             <div @click="showInfoList('Daftar Materi', getMateriList())" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 cursor-pointer hover:shadow-lg transition-all border-b-4 border-b-blue-600 hover:-translate-y-1">
-                                <span class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-2">Total Materi</span>
-                                <span class="text-3xl font-black text-slate-800" x-text="data.stats.totalMateri || 0"></span>
+                                <span class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-2" x-text="userRole === 'siswa' ? 'Materi Kelas Saya' : (userRole === 'guru' ? 'Materi Saya' : 'Total Materi')"></span>
+                                <span class="text-3xl font-black text-slate-800" x-text="getVisibleMateri().length"></span>
                             </div>
                             <div @click="showInfoList('Daftar Penugasan', getTugasPendingList())" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 cursor-pointer hover:shadow-lg transition-all border-b-4 border-b-emerald-500 hover:-translate-y-1">
-                                <span class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-2">Tugas / Kuis</span>
-                                <span class="text-3xl font-black text-slate-800" x-text="data.tugas.length || 0"></span>
+                                <span class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-2" x-text="userRole === 'siswa' ? 'Tugas Kelas Saya' : (userRole === 'guru' ? 'Tugas Saya' : 'Tugas / Kuis')"></span>
+                                <div class="flex items-baseline space-x-2">
+                                    <span class="text-3xl font-black text-slate-800" x-text="getVisibleTugas().length"></span>
+                                    <span x-show="userRole === 'siswa' && getSiswaBelumKumpulCount() > 0" class="text-[10px] font-black text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full" x-text="getSiswaBelumKumpulCount() + ' belum kumpul'"></span>
+                                </div>
                             </div>
                             <div @click="showInfoList('Siswa Aktif', getSiswaAktifList())" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 cursor-pointer hover:shadow-lg transition-all border-b-4 border-b-[#1e3a8a] hover:-translate-y-1">
                                 <span class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-2">Siswa Aktif</span>
@@ -1167,14 +1827,14 @@
                                 </div>
                             </div>
                             <div class="grid grid-cols-1 gap-4">
-                                <template x-for="info in (data.informasi || []).filter(i => isKelasTargetMatch(i.kelasTarget) && (userRole !== 'guru' || (i.penulis && i.penulis.toLowerCase() === userName.toLowerCase())))" :key="info.id">
+                                <template x-for="info in getDashboardInformasi()" :key="info.id">
                                     <div class="bg-white p-5 rounded-2xl shadow-sm border-l-4 border-[#1e3a8a] flex flex-col sm:flex-row sm:items-start hover:shadow-md transition-all relative overflow-hidden">
                                         <div class="flex-1">
                                             <div class="flex items-center mb-1 space-x-2">
                                                 <h4 class="text-base font-bold text-slate-800" x-text="info.judul"></h4>
                                                 <span x-show="info.kelasTarget && !info.kelasTarget.includes('Semua')" class="px-2 py-0.5 rounded text-[8px] font-black uppercase bg-slate-100 text-slate-600" x-text="'Kls ' + info.kelasTarget"></span>
                                             </div>
-                                            <div class="text-xs text-slate-600 leading-relaxed mt-2" x-html="info.isi"></div>
+                                            <div class="text-xs text-slate-600 leading-relaxed mt-2" x-html="sanitizeHtml(info.isi)"></div>
                                         </div>
                                         <div class="mt-4 sm:mt-0 sm:ml-6 text-left sm:text-right shrink-0 border-t sm:border-t-0 border-slate-100 pt-3 sm:pt-0 z-10">
                                             <span class="block text-[10px] font-bold text-slate-400 mb-1" x-text="info.tanggal"></span>
@@ -1182,37 +1842,54 @@
                                         </div>
                                     </div>
                                 </template>
-                                <div x-show="(data.informasi || []).filter(i => isKelasTargetMatch(i.kelasTarget) && (userRole !== 'guru' || (i.penulis && i.penulis.toLowerCase() === userName.toLowerCase()))).length === 0" class="p-8 text-center text-slate-400 bg-white rounded-2xl border border-slate-100 font-medium italic">Belum ada informasi.</div>
+                                <div x-show="getDashboardInformasi().length === 0" class="p-8 text-center text-slate-400 bg-white rounded-2xl border border-slate-100 font-medium italic">Belum ada informasi.</div>
                             </div>
                         </div>
                     </div>
 
                     <!-- Jadwal Pelajaran -->
                     <div x-show="activeTab === 'jadwal'" style="display: none;">
-                        <div class="flex justify-between items-center mb-6">
+                        <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 mb-6">
                             <h3 class="text-sm font-black text-slate-800 uppercase tracking-wider">Jadwal Agenda Mingguan</h3>
-                            <button x-show="['admin','guru'].includes(userRole)" @click="openJadwalModal()" class="bg-[#1e3a8a] hover:bg-[#1e40af] text-white px-4 py-2 rounded-xl text-xs font-bold shadow-lg shadow-blue-900/20 transition-colors">Tambah Jadwal</button>
+                            <div class="flex flex-wrap items-center gap-2 w-full md:w-auto">
+                                <div class="relative flex-1 md:flex-none md:w-48">
+                                    <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                    <input type="text" x-model="jadwalFilterSearch" placeholder="Cari mapel/guru/ruang..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:border-[#1e3a8a]">
+                                </div>
+                                <select x-show="['admin','guru'].includes(userRole)" x-model="jadwalFilterKelas" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                    <option value="Semua">Semua Kelas</option>
+                                    <template x-for="k in getDaftarKelas()" :key="k"><option :value="k" x-text="'Kelas ' + k"></option></template>
+                                </select>
+                                <button x-show="userRole === 'guru'" @click="jadwalOnlyMine = !jadwalOnlyMine" :class="jadwalOnlyMine ? 'bg-[#10b981] text-white' : 'bg-white text-slate-600 border border-slate-200'" class="px-3.5 py-2 rounded-xl text-xs font-bold transition-colors">
+                                    <i class="ph-bold ph-user-focus mr-1"></i> Jadwal Saya
+                                </button>
+                                <button x-show="['admin','guru'].includes(userRole)" @click="openJadwalModal()" class="bg-[#1e3a8a] hover:bg-[#1e40af] text-white px-4 py-2 rounded-xl text-xs font-bold shadow-lg shadow-blue-900/20 transition-colors">Tambah Jadwal</button>
+                            </div>
                         </div>
                         <div class="grid grid-cols-1 md:grid-cols-5 gap-5">
                             <template x-for="h in ['Senin','Selasa','Rabu','Kamis','Jumat']" :key="h">
                                 <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm min-h-[200px]">
-                                    <h4 class="text-[11px] font-black text-[#1e3a8a] uppercase mb-4 pb-3 border-b border-slate-100" x-text="h"></h4>
+                                    <h4 class="text-[11px] font-black text-[#1e3a8a] uppercase mb-4 pb-3 border-b border-slate-100 flex justify-between items-center">
+                                        <span x-text="h"></span>
+                                        <span class="text-[9px] font-bold text-slate-400 bg-slate-50 px-2 py-0.5 rounded-full" x-text="getFilteredJadwalByHari(h).length"></span>
+                                    </h4>
                                     <div class="space-y-3">
-                                        <template x-for="j in (data.jadwal || []).filter(x => x.hari === h && isKelasTargetMatch(x.kelasTarget))" :key="j.id">
+                                        <template x-for="j in getFilteredJadwalByHari(h)" :key="j.id">
                                             <div class="p-3.5 bg-slate-50/80 rounded-xl border border-slate-100 relative group transition hover:border-emerald-300 hover:bg-white hover:shadow-md">
                                                 <div class="flex items-center justify-between mb-1">
                                                     <p class="text-[10px] font-black text-slate-400" x-text="j.jam"></p>
-                                                    <span class="bg-emerald-50 text-emerald-600 text-[8px] font-black px-2 py-0.5 rounded uppercase tracking-widest truncate max-w-[60px]" x-show="j.kelasTarget && !j.kelasTarget.includes('Semua')" x-text="'Kls ' + j.kelasTarget"></span>
+                                                    <span class="bg-emerald-50 text-emerald-600 text-[8px] font-black px-2 py-0.5 rounded uppercase tracking-widest truncate max-w-[70px]" x-show="j.kelasTarget && !j.kelasTarget.includes('Semua')" x-text="'Kls ' + j.kelasTarget"></span>
                                                 </div>
-                                                <p class="text-[12px] font-black text-slate-800 leading-tight mb-2" x-text="j.mapel"></p>
-                                                <div class="flex items-center text-[10px] text-slate-500 font-medium"><i class="ph-fill ph-map-pin mr-1 text-[#10b981] text-sm"></i><span x-text="j.ruang"></span></div>
+                                                <p class="text-[12px] font-black text-slate-800 leading-tight mb-1.5" x-text="j.mapel"></p>
+                                                <div class="flex items-center text-[10px] text-slate-500 font-medium mb-1"><i class="ph-fill ph-map-pin mr-1 text-[#10b981] text-sm"></i><span x-text="j.ruang"></span></div>
+                                                <div x-show="j.guru" class="flex items-center text-[10px] text-slate-400 font-medium truncate"><i class="ph-fill ph-chalkboard-teacher mr-1 text-[#1e3a8a] text-xs"></i><span class="truncate" x-text="j.guru"></span></div>
                                                 <div x-show="isOwner(j)" class="absolute top-2 right-2 opacity-100 md:opacity-0 group-hover:opacity-100 transition-opacity flex space-x-1">
                                                     <button @click="openJadwalModal(j)" class="p-1.5 bg-white border border-slate-200 rounded-lg text-[#1e3a8a]"><i class="ph-bold ph-pencil-simple"></i></button>
                                                     <button @click="confirmDelete('Jadwal', j.id, j.mapel)" class="p-1.5 bg-white border border-slate-200 rounded-lg text-red-500"><i class="ph-bold ph-trash"></i></button>
                                                 </div>
                                             </div>
                                         </template>
-                                        <p x-show="(data.jadwal || []).filter(x => x.hari === h && isKelasTargetMatch(x.kelasTarget)).length === 0" class="text-center text-slate-300 text-[10px] py-6 font-medium italic">Kosong</p>
+                                        <p x-show="getFilteredJadwalByHari(h).length === 0" class="text-center text-slate-300 text-[10px] py-6 font-medium italic">Kosong</p>
                                     </div>
                                 </div>
                             </template>
@@ -1254,8 +1931,24 @@
 
                     <!-- Materi -->
                     <div x-show="activeTab === 'materi'" style="display: none;">
+                        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-6">
+                            <div class="flex items-center space-x-2">
+                                <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Materi Pembelajaran</h3>
+                                <span class="px-2.5 py-0.5 bg-blue-50 text-[#1e3a8a] rounded-full text-[10px] font-black" x-text="getFilteredMateri(false).length"></span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                                <div class="relative flex-1 sm:w-56">
+                                    <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                    <input type="text" x-model="materiSearch" placeholder="Cari judul / guru..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:border-[#1e3a8a]">
+                                </div>
+                                <select x-model="materiFilterMapel" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                    <option value="Semua">Semua Mapel</option>
+                                    <template x-for="m in getUniqueMapelForFilter()" :key="m"><option :value="m" x-text="m"></option></template>
+                                </select>
+                            </div>
+                        </div>
                         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-                            <template x-for="materi in (data.materi || []).filter(m => isKelasTargetMatch(m.kelasTarget))" :key="materi.id">
+                            <template x-for="materi in getFilteredMateri(false)" :key="materi.id">
                                 <div @click="openDetailMateri(materi)" class="bg-white rounded-3xl overflow-hidden shadow-sm border border-slate-100 hover:shadow-xl transition-all group flex flex-col cursor-pointer hover:border-[#1e3a8a]">
                                     <div class="h-40 overflow-hidden relative shrink-0">
                                         <img :src="materi.cover || 'https://images.unsplash.com/photo-1532094349884-543bc11b234d?w=400&q=80'" class="w-full h-full object-cover transform group-hover:scale-110 transition-transform duration-500">
@@ -1273,15 +1966,35 @@
                                     </div>
                                 </div>
                             </template>
-                            <div x-show="!(data.materi || []).filter(m => isKelasTargetMatch(m.kelasTarget)).length" class="col-span-full py-20 text-center text-slate-400 font-medium italic">Belum ada materi untuk kelas Anda.</div>
+                            <div x-show="!getFilteredMateri(false).length" class="col-span-full py-20 text-center text-slate-400 font-medium italic">Tidak ada materi yang cocok.</div>
                         </div>
                     </div>
 
                     <!-- Tugas -->
                     <div x-show="activeTab === 'tugas'" style="display: none;">
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
-                            <div class="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
-                                <h3 class="text-xs font-black text-slate-800 uppercase tracking-widest">Daftar Tugas & Evaluasi Saya</h3>
+                            <div class="p-6 border-b border-slate-100 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 bg-slate-50/50">
+                                <div class="flex items-center space-x-2">
+                                    <h3 class="text-xs font-black text-slate-800 uppercase tracking-widest">Daftar Tugas & Evaluasi Saya</h3>
+                                    <span class="px-2.5 py-0.5 bg-blue-50 text-[#1e3a8a] rounded-full text-[10px] font-black" x-text="getFilteredTugas(false).length"></span>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                                    <div class="relative flex-1 sm:w-48">
+                                        <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                        <input type="text" x-model="tugasSearch" placeholder="Cari judul tugas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
+                                    </div>
+                                    <select x-model="tugasFilterMapel" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                        <option value="Semua">Semua Mapel</option>
+                                        <template x-for="m in getUniqueMapelForFilter()" :key="m"><option :value="m" x-text="m"></option></template>
+                                    </select>
+                                    <select x-model="tugasFilterStatus" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                        <option value="Semua">Semua Status</option>
+                                        <option value="belum_kumpul">Belum Kumpul</option>
+                                        <option value="sudah_kumpul">Sudah Kumpul</option>
+                                        <option value="sudah_dinilai">Sudah Dinilai</option>
+                                        <option value="remidi">Remidi (&lt; KKM)</option>
+                                    </select>
+                                </div>
                             </div>
                             <div class="overflow-x-auto">
                                 <table class="w-full text-left border-collapse text-sm">
@@ -1289,7 +2002,7 @@
                                         <tr><th class="px-6 py-4">Mata Pelajaran</th><th class="px-6 py-4">Judul Tugas</th><th class="px-6 py-4">Batas Waktu</th><th class="px-6 py-4 text-center">File Terkirim</th><th class="px-6 py-4 text-center">Nilai Saya</th><th class="px-6 py-4 text-center">Aksi / Tautan</th></tr>
                                     </thead>
                                     <tbody class="text-xs divide-y divide-slate-50">
-                                        <template x-for="t in (data.tugas || []).filter(t => isKelasTargetMatch(t.kelasTarget))" :key="t.id">
+                                        <template x-for="t in getFilteredTugas(false)" :key="t.id">
                                             <tr class="hover:bg-slate-50/50 transition-all">
                                                 <td class="px-6 py-4 font-bold text-slate-600" x-text="t.mapel"></td>
                                                 <td class="px-6 py-4 font-black text-slate-800" x-text="t.judul"></td>
@@ -1299,7 +2012,7 @@
                                                     <template x-if="!getStudentSubmission(t)"><span class="text-[10px] font-bold text-slate-400 italic">Belum Ada File</span></template>
                                                 </td>
                                                 <td class="px-6 py-4 text-center">
-                                                    <span x-show="getStudentScore(t) !== null" class="px-3 py-1 rounded-full text-[11px] font-black bg-blue-50 text-[#1e3a8a]" x-text="getStudentScore(t)"></span>
+                                                    <span x-show="getStudentScore(t) !== null" class="px-3 py-1 rounded-full text-[11px] font-black" :class="Number(getStudentScore(t)) >= Number(t.kkm || 75) ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'" x-text="getStudentScore(t)"></span>
                                                     <span x-show="getStudentScore(t) === null" class="text-[10px] font-bold text-amber-500 italic">Belum Dinilai</span>
                                                 </td>
                                                 <td class="px-6 py-4 text-center">
@@ -1313,13 +2026,16 @@
                                                                 <template x-if="isDeadlinePassed(t.deadline)"><span class="w-24 py-2 flex items-center justify-center bg-slate-100 text-slate-400 font-bold rounded-lg text-[10px]"><i class="ph-bold ph-clock mr-1"></i> Habis</span></template>
                                                             </div>
                                                         </template>
+                                                        <template x-if="getStudentScore(t) !== null && Number(getStudentScore(t)) >= Number(t.kkm || 75)">
+                                                            <span class="px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded-lg text-[10px] font-black"><i class="ph-bold ph-seal-check mr-1"></i>Tuntas</span>
+                                                        </template>
                                                     </div>
                                                 </td>
                                             </tr>
                                         </template>
                                     </tbody>
                                 </table>
-                                <div x-show="!(data.tugas || []).filter(t => isKelasTargetMatch(t.kelasTarget)).length" class="p-10 text-center text-slate-400 italic">Tidak ada tugas.</div>
+                                <div x-show="!getFilteredTugas(false).length" class="p-10 text-center text-slate-400 italic">Tidak ada tugas yang cocok.</div>
                             </div>
                         </div>
                     </div>
@@ -1327,9 +2043,19 @@
                     <!-- Admin Kelola Informasi -->
                     <div x-show="activeTab === 'admin_informasi'" style="display: none;">
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
-                            <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex justify-between items-center">
+                            <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
                                 <h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Papan Informasi & Pengumuman</h3>
-                                <button @click="openInformasiModal()" class="bg-[#1e3a8a] text-white px-5 py-2.5 rounded-xl text-xs font-bold">Buat Pengumuman</button>
+                                <div class="flex flex-wrap items-center gap-2 w-full md:w-auto">
+                                    <div class="relative flex-1 sm:w-48">
+                                        <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                        <input type="text" x-model="infoSearch" placeholder="Cari pengumuman..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
+                                    </div>
+                                    <select x-model="infoFilterKelas" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                        <option value="Semua">Semua Kelas</option>
+                                        <template x-for="k in getDaftarKelas()" :key="k"><option :value="k" x-text="'Kelas ' + k"></option></template>
+                                    </select>
+                                    <button @click="openInformasiModal()" class="bg-[#1e3a8a] text-white px-5 py-2.5 rounded-xl text-xs font-bold">Buat Pengumuman</button>
+                                </div>
                             </div>
                             <div class="overflow-x-auto">
                                 <table class="w-full text-left">
@@ -1337,14 +2063,14 @@
                                         <tr><th class="px-6 py-4">Tanggal</th><th class="px-6 py-4">Judul Pengumuman</th><th class="px-6 py-4 text-center">Kelas Target</th><th class="px-6 py-4 text-center">Penulis</th><th class="px-6 py-4 text-center">Aksi</th></tr>
                                     </thead>
                                     <tbody class="text-xs divide-y divide-slate-50">
-                                        <template x-for="(info, index) in data.adminInformasi || []" :key="info.id">
+                                        <template x-for="(info, index) in getFilteredAdminInformasi()" :key="info.id">
                                             <tr class="hover:bg-blue-50/20">
                                                 <td class="px-6 py-4 font-bold text-slate-500" x-text="info.tanggal"></td>
                                                 <td class="px-6 py-4 font-black text-slate-800"><div class="truncate w-48 lg:w-64" x-text="info.judul"></div></td>
                                                 <td class="px-6 py-4 text-center"><span class="px-3 py-1 rounded-md text-[9px] font-black uppercase bg-slate-100 text-slate-600" x-text="(info.kelasTarget && !info.kelasTarget.includes('Semua')) ? 'Kls ' + info.kelasTarget : 'Semua Kelas'"></span></td>
                                                 <td class="px-6 py-4 text-center font-bold text-[#10b981]" x-text="info.penulis"></td>
                                                 <td class="px-6 py-4 text-center flex justify-center space-x-1">
-                                                    <div class="flex flex-col mr-1">
+                                                    <div x-show="!infoSearch && infoFilterKelas === 'Semua' && userRole === 'admin'" class="flex flex-col mr-1">
                                                         <button @click="moveInfoUp(index)" :disabled="index === 0" class="p-1 text-slate-400 disabled:opacity-30"><i class="ph-bold ph-caret-up text-sm"></i></button>
                                                         <button @click="moveInfoDown(index)" :disabled="index === (data.adminInformasi.length - 1)" class="p-1 text-slate-400 disabled:opacity-30"><i class="ph-bold ph-caret-down text-sm"></i></button>
                                                     </div>
@@ -1355,6 +2081,7 @@
                                         </template>
                                     </tbody>
                                 </table>
+                                <div x-show="!getFilteredAdminInformasi().length" class="p-8 text-center text-slate-400 italic">Tidak ada pengumuman yang cocok.</div>
                             </div>
                         </div>
                     </div>
@@ -1393,21 +2120,39 @@
                     <!-- Admin Data Pengguna -->
                     <div x-show="activeTab === 'admin_users'" style="display: none;">
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
-                            <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-                                <div class="flex items-center space-x-3">
-                                    <h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest shrink-0">Database Pengguna</h3>
-                                    <select x-model="userFilterRole" class="px-3 py-1.5 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                            <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex flex-col gap-4">
+                                <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
+                                    <div class="flex items-center space-x-2">
+                                        <h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest shrink-0">Database Pengguna</h3>
+                                        <span class="px-2.5 py-0.5 bg-blue-50 text-[#1e3a8a] rounded-full text-[10px] font-black" x-text="getFilteredUsers().length + ' / ' + (data.adminUsers || []).length"></span>
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                                        <button @click="exportUsersExcel()" class="bg-amber-50 text-amber-700 px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-amber-100"><i class="ph-bold ph-file-xls mr-1.5 text-sm"></i> Export Excel</button>
+                                        <button @click="downloadUserTemplate()" class="bg-emerald-50 text-emerald-600 px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-emerald-100"><i class="ph-bold ph-download-simple mr-1.5 text-sm"></i> Template</button>
+                                        <button @click="showUploadUserModal = true" class="bg-blue-50 text-[#1e3a8a] px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-blue-100"><i class="ph-bold ph-upload-simple mr-1.5 text-sm"></i> Upload Excel</button>
+                                        <button @click="openUserModal()" class="bg-[#1e3a8a] text-white px-5 py-2.5 rounded-xl text-xs font-bold">Tambah Akun</button>
+                                    </div>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <div class="relative flex-1 min-w-[200px]">
+                                        <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                        <input type="text" x-model="userSearch" placeholder="Cari nama, username/NIS, atau kelas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:border-[#1e3a8a]">
+                                    </div>
+                                    <select x-model="userFilterRole" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
                                         <option value="Semua">Semua Role</option>
                                         <option value="Siswa">Siswa</option>
                                         <option value="Guru">Guru</option>
                                         <option value="Admin">Admin</option>
                                     </select>
-                                </div>
-                                <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-                                    <button @click="exportUsersExcel()" class="bg-amber-50 text-amber-700 px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-amber-100"><i class="ph-bold ph-file-xls mr-1.5 text-sm"></i> Export Excel</button>
-                                    <button @click="downloadUserTemplate()" class="bg-emerald-50 text-emerald-600 px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-emerald-100"><i class="ph-bold ph-download-simple mr-1.5 text-sm"></i> Template</button>
-                                    <button @click="showUploadUserModal = true" class="bg-blue-50 text-[#1e3a8a] px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-blue-100"><i class="ph-bold ph-upload-simple mr-1.5 text-sm"></i> Upload Excel</button>
-                                    <button @click="openUserModal()" class="bg-[#1e3a8a] text-white px-5 py-2.5 rounded-xl text-xs font-bold">Tambah Akun</button>
+                                    <select x-model="userFilterKelas" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                        <option value="Semua">Semua Kelas</option>
+                                        <template x-for="k in getDaftarKelas()" :key="k"><option :value="k" x-text="'Kelas ' + k"></option></template>
+                                    </select>
+                                    <select x-model="userFilterStatus" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                        <option value="Semua">Semua Status</option>
+                                        <option value="Aktif">Aktif</option>
+                                        <option value="Nonaktif">Nonaktif</option>
+                                    </select>
                                 </div>
                             </div>
                             <div class="overflow-x-auto">
@@ -1416,11 +2161,11 @@
                                         <tr><th class="px-6 py-4">Informasi Akun</th><th class="px-6 py-4">Role Akses</th><th class="px-6 py-4 text-center">Status</th><th class="px-6 py-4 text-center">Aksi Manajemen</th></tr>
                                     </thead>
                                     <tbody class="text-xs divide-y divide-slate-50">
-                                        <template x-for="u in (data.adminUsers || []).filter(x => userFilterRole === 'Semua' || (x.role || '').toLowerCase() === userFilterRole.toLowerCase())" :key="u.id">
+                                        <template x-for="u in getFilteredUsers()" :key="u.id">
                                             <tr class="hover:bg-slate-50">
                                                 <td class="px-6 py-4 flex items-center">
                                                     <div class="w-10 h-10 rounded-full bg-emerald-50 text-[#10b981] flex items-center justify-center font-black text-sm mr-4 shrink-0" x-text="(u.nama||'U').charAt(0)"></div>
-                                                    <div><div class="font-black text-slate-800 text-sm" x-text="u.nama"></div><div class="text-[10px] font-bold text-slate-400 mt-1 uppercase tracking-wider" x-text="'@' + u.username + ' | ' + u.info"></div></div>
+                                                    <div><div class="font-black text-slate-800 text-sm" x-text="u.nama"></div><div class="text-[10px] font-bold text-slate-400 mt-1 uppercase tracking-wider" x-text="'@' + (u.username || '-') + ' | ' + (u.info || '-')"></div></div>
                                                 </td>
                                                 <td class="px-6 py-4"><span class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest bg-slate-100 text-slate-600" x-text="u.role"></span></td>
                                                 <td class="px-6 py-4 text-center"><span class="px-3 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest" :class="u.status === 'Aktif' ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'" x-text="u.status"></span></td>
@@ -1434,21 +2179,42 @@
                                         </template>
                                     </tbody>
                                 </table>
+                                <div x-show="!getFilteredUsers().length" class="p-8 text-center text-slate-400 italic">Tidak ada pengguna yang sesuai filter.</div>
                             </div>
                         </div>
                     </div>
 
                     <!-- Admin Kelola Materi -->
                     <div x-show="activeTab === 'admin_materi'" style="display: none;">
-                        <div class="flex justify-between items-center mb-8">
-                            <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Bank Materi & Modul</h3>
-                            <button @click="openMateriModal()" class="bg-[#1e3a8a] text-white px-5 py-2.5 rounded-xl text-xs font-bold"><i class="ph-bold ph-plus mr-2 text-base"></i> Tambah Materi</button>
+                        <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 mb-6">
+                            <div class="flex items-center space-x-2">
+                                <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Bank Materi & Modul</h3>
+                                <span class="px-2.5 py-0.5 bg-blue-50 text-[#1e3a8a] rounded-full text-[10px] font-black" x-text="getFilteredMateri(true).length"></span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                                <div class="relative flex-1 sm:w-48">
+                                    <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                    <input type="text" x-model="materiSearch" placeholder="Cari materi..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
+                                </div>
+                                <select x-model="materiFilterMapel" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                    <option value="Semua">Semua Mapel</option>
+                                    <template x-for="m in getUniqueMapelForFilter()" :key="m"><option :value="m" x-text="m"></option></template>
+                                </select>
+                                <select x-model="materiFilterKelas" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                    <option value="Semua">Semua Kelas</option>
+                                    <template x-for="k in getDaftarKelas()" :key="k"><option :value="k" x-text="'Kelas ' + k"></option></template>
+                                </select>
+                                <button @click="openMateriModal()" class="bg-[#1e3a8a] text-white px-5 py-2 rounded-xl text-xs font-bold flex items-center"><i class="ph-bold ph-plus mr-1.5 text-base"></i> Tambah Materi</button>
+                            </div>
                         </div>
                         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
-                            <template x-for="materi in data.adminMateri || []" :key="materi.id">
+                            <template x-for="materi in getFilteredMateri(true)" :key="materi.id">
                                 <div @click="openDetailMateri(materi)" class="bg-white rounded-3xl overflow-hidden shadow-sm border border-slate-200 group flex flex-col p-5 hover:shadow-xl hover:-translate-y-1 cursor-pointer">
                                     <div class="flex justify-between items-start mb-4">
-                                        <div class="flex flex-wrap gap-1"><span class="bg-blue-50 text-[#1e3a8a] text-[9px] font-black px-3 py-1.5 rounded-full uppercase tracking-widest" x-text="materi.mapel"></span></div>
+                                        <div class="flex flex-wrap gap-1">
+                                            <span class="bg-blue-50 text-[#1e3a8a] text-[9px] font-black px-3 py-1.5 rounded-full uppercase tracking-widest" x-text="materi.mapel"></span>
+                                            <span x-show="materi.kelasTarget && !materi.kelasTarget.includes('Semua')" class="bg-slate-100 text-slate-600 text-[9px] font-black px-2 py-1.5 rounded-full uppercase" x-text="'Kls ' + materi.kelasTarget"></span>
+                                        </div>
                                         <div class="flex space-x-1 opacity-100 md:opacity-0 group-hover:opacity-100">
                                             <button @click.stop="openMateriModal(materi)" class="p-1.5 text-slate-400 hover:bg-blue-50 hover:text-[#1e3a8a] rounded-lg"><i class="ph-bold ph-pencil-simple"></i></button>
                                             <button @click.stop="confirmDelete('Materi', materi.id, materi.judul)" class="p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 rounded-lg"><i class="ph-bold ph-trash"></i></button>
@@ -1459,27 +2225,54 @@
                                     <div class="mt-auto pt-4 border-t border-slate-50 flex items-center"><i class="ph-fill ph-chalkboard-teacher text-slate-400 text-xl mr-2"></i><span class="text-[10px] font-bold text-slate-500 uppercase" x-text="materi.guru"></span></div>
                                 </div>
                             </template>
+                            <div x-show="!getFilteredMateri(true).length" class="col-span-full py-16 text-center text-slate-400 italic">Tidak ada materi yang sesuai filter.</div>
                         </div>
                     </div>
 
                     <!-- Admin Kelola Nilai -->
                     <div x-show="activeTab === 'admin_nilai'" style="display: none;">
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
-                            <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex justify-between items-center">
-                                <h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Penilaian Evaluasi Siswa</h3>
-                                <button @click="openTugasModal()" class="bg-[#1e3a8a] text-white px-5 py-2.5 rounded-xl text-xs font-bold">Buat Tugas Baru</button>
+                            <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
+                                <div class="flex items-center space-x-2">
+                                    <h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Penilaian Evaluasi Siswa</h3>
+                                    <span class="px-2.5 py-0.5 bg-blue-50 text-[#1e3a8a] rounded-full text-[10px] font-black" x-text="getFilteredTugas(true).length"></span>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                                    <div class="relative flex-1 sm:w-44">
+                                        <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                        <input type="text" x-model="tugasSearch" placeholder="Cari tugas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
+                                    </div>
+                                    <select x-model="tugasFilterMapel" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                        <option value="Semua">Semua Mapel</option>
+                                        <template x-for="m in getUniqueMapelForFilter()" :key="m"><option :value="m" x-text="m"></option></template>
+                                    </select>
+                                    <select x-model="tugasFilterKelas" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                        <option value="Semua">Semua Kelas</option>
+                                        <template x-for="k in getDaftarKelas()" :key="k"><option :value="k" x-text="'Kelas ' + k"></option></template>
+                                    </select>
+                                    <button @click="openTugasModal()" class="bg-[#1e3a8a] text-white px-5 py-2.5 rounded-xl text-xs font-bold">Buat Tugas Baru</button>
+                                </div>
                             </div>
                             <div class="overflow-x-auto">
                                 <table class="w-full text-left">
                                     <thead class="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-widest border-b border-slate-100">
-                                        <tr><th class="px-6 py-4">Kelas Target</th><th class="px-6 py-4">Judul Penugasan</th><th class="px-6 py-4">Batas Waktu</th><th class="px-6 py-4 text-center">Rekap Nilai Siswa</th><th class="px-6 py-4 text-center">Aksi Tugas</th></tr>
+                                        <tr><th class="px-6 py-4">Kelas Target</th><th class="px-6 py-4">Mapel & Judul Penugasan</th><th class="px-6 py-4">Batas Waktu</th><th class="px-6 py-4 text-center">Progres</th><th class="px-6 py-4 text-center">Rekap Nilai Siswa</th><th class="px-6 py-4 text-center">Aksi Tugas</th></tr>
                                     </thead>
                                     <tbody class="text-xs divide-y divide-slate-50">
-                                        <template x-for="sub in data.adminTugas || []" :key="sub.id">
+                                        <template x-for="sub in getFilteredTugas(true)" :key="sub.id">
                                             <tr class="hover:bg-blue-50/20">
                                                 <td class="px-6 py-4 font-bold text-slate-500"><span class="px-3 py-1 rounded-md text-[9px] font-black uppercase bg-slate-100 text-slate-600" x-text="(sub.kelasTarget && !sub.kelasTarget.includes('Semua')) ? 'Kls ' + sub.kelasTarget : 'Semua Kelas'"></span></td>
-                                                <td class="px-6 py-4 font-black text-slate-800" x-text="sub.judul"></td>
+                                                <td class="px-6 py-4">
+                                                    <div class="text-[10px] font-bold text-[#10b981] uppercase mb-0.5" x-text="sub.mapel"></div>
+                                                    <div class="font-black text-slate-800" x-text="sub.judul"></div>
+                                                </td>
                                                 <td class="px-6 py-4 font-bold text-red-500" x-text="sub.deadline"></td>
+                                                <td class="px-6 py-4 text-center">
+                                                    <div class="flex flex-col items-center space-y-1">
+                                                        <span class="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 rounded-full text-[9px] font-black" x-text="'Kumpul: ' + getTaskProgressSummary(sub).submitted + '/' + getTaskProgressSummary(sub).total"></span>
+                                                        <span class="px-2.5 py-0.5 bg-blue-50 text-[#1e3a8a] rounded-full text-[9px] font-black" x-text="'Dinilai: ' + getTaskProgressSummary(sub).graded + '/' + getTaskProgressSummary(sub).total"></span>
+                                                    </div>
+                                                </td>
                                                 <td class="px-6 py-4 text-center"><button @click="openKelolaNilai(sub)" class="bg-blue-50 text-[#1e3a8a] hover:bg-[#1e3a8a] hover:text-white px-4 py-2 rounded-xl text-[10px] font-black uppercase flex items-center justify-center mx-auto"><i class="ph-bold ph-list-numbers mr-1.5 text-sm"></i> Input Nilai</button></td>
                                                 <td class="px-6 py-4 text-center flex justify-center space-x-2">
                                                     <button @click="openTugasModal(sub)" class="p-2 bg-slate-50 text-slate-500 rounded-lg hover:bg-[#1e3a8a] hover:text-white"><i class="ph-bold ph-pencil-simple text-base"></i></button>
@@ -1489,6 +2282,7 @@
                                         </template>
                                     </tbody>
                                 </table>
+                                <div x-show="!getFilteredTugas(true).length" class="p-8 text-center text-slate-400 italic">Tidak ada tugas yang sesuai filter.</div>
                             </div>
                         </div>
                     </div>
@@ -1496,13 +2290,21 @@
                     <!-- Admin Monitoring Berkas -->
                     <div x-show="activeTab === 'admin_berkas'" style="display: none;">
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
-                            <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex justify-between items-center flex-wrap gap-4">
+                            <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex justify-between items-center flex-wrap gap-3">
                                 <div><h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Pantau Perangkat Mengajar Guru</h3></div>
-                                <div class="flex items-center space-x-3">
-                                    <label class="text-[10px] font-black text-slate-500 uppercase tracking-widest">Filter Mapel:</label>
-                                    <select x-model="adminFilterMapelBerkas" class="px-4 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white focus:ring-2 focus:ring-[#1e3a8a]/20">
-                                        <option value="Semua">Semua</option>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <div class="relative w-44">
+                                        <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                        <input type="text" x-model="berkasSearch" placeholder="Cari guru / kelas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
+                                    </div>
+                                    <select x-model="adminFilterMapelBerkas" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white focus:ring-2 focus:ring-[#1e3a8a]/20">
+                                        <option value="Semua">Semua Mapel</option>
                                         <template x-for="m in getUniqueMapelForFilter()" :key="m"><option :value="m" x-text="m"></option></template>
+                                    </select>
+                                    <select x-model="berkasFilterStatus" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                        <option value="Semua">Semua Status</option>
+                                        <option value="lengkap">Lengkap (3/3)</option>
+                                        <option value="belum">Belum Lengkap</option>
                                     </select>
                                 </div>
                             </div>
@@ -1540,12 +2342,17 @@
                                     <div class="w-12 h-12 bg-blue-50 text-[#1e3a8a] rounded-full flex items-center justify-center mr-4 shrink-0"><i class="ph-fill ph-gear-six text-2xl"></i></div>
                                     <div>
                                         <h3 class="text-base font-black text-slate-800 uppercase tracking-widest">Sistem Konfigurasi Global</h3>
-                                        <p class="text-[10px] font-bold text-[#10b981] uppercase mt-0.5">Mode: Vercel + Firebase (Full Cloud)</p>
+                                        <p class="text-[10px] font-bold text-[#10b981] uppercase mt-0.5">Mode: Vercel Serverless + Firebase (Secure Auth & RBAC)</p>
                                     </div>
                                 </div>
-                                <button type="button" @click="backupDatabaseJSON()" class="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center">
-                                    <i class="ph-bold ph-download-simple mr-1.5 text-sm"></i> Backup JSON
-                                </button>
+                                <div class="flex items-center gap-2">
+                                    <button type="button" @click="backupDatabaseJSON()" class="bg-slate-800 hover:bg-slate-900 text-white px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center">
+                                        <i class="ph-bold ph-download-simple mr-1.5 text-sm"></i> Backup JSON
+                                    </button>
+                                    <button type="button" @click="restoreForm = { fileName: '', data: null, summary: '', isRestoring: false }; showRestoreModal = true" class="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center">
+                                        <i class="ph-bold ph-upload-simple mr-1.5 text-sm"></i> Restore JSON
+                                    </button>
+                                </div>
                             </div>
 
                             <form @submit.prevent="saveSettings()" class="space-y-6">
@@ -1574,12 +2381,32 @@
                                     <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Tahun Ajaran</label><input type="text" x-model="data.settings.tahunAjaran" required class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"></div>
                                     <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Semester</label><select x-model="data.settings.semester" class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"><option value="Ganjil">Ganjil</option><option value="Genap">Genap</option></select></div>
                                 </div>
-                                <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Tautan Web Kimia</label><input type="url" x-model="data.settings.linkWebKimia" required class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"></div>
+                                <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Tautan Web Kimia (Muncul di Sidebar)</label><input type="url" x-model="data.settings.linkWebKimia" placeholder="https://..." class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"></div>
+
+                                <!-- Master Mata Pelajaran Dinamis -->
+                                <div class="p-5 bg-blue-50/50 rounded-2xl border border-blue-200">
+                                    <div class="flex items-center justify-between mb-3">
+                                        <h4 class="text-[11px] font-black text-[#1e3a8a] uppercase tracking-widest">Master Daftar Mata Pelajaran</h4>
+                                        <button type="button" @click="resetDefaultMapel()" class="text-[10px] font-bold text-slate-500 hover:text-[#1e3a8a] underline">Reset Default</button>
+                                    </div>
+                                    <div class="flex gap-2 mb-3">
+                                        <input type="text" x-model="newMapelInput" @keydown.enter.prevent="addMapelSetting()" placeholder="Tambah nama mata pelajaran baru..." class="flex-1 px-4 py-2.5 text-xs border border-blue-200 rounded-xl outline-none bg-white font-bold">
+                                        <button type="button" @click="addMapelSetting()" class="bg-[#1e3a8a] text-white px-4 py-2.5 rounded-xl text-[10px] font-black uppercase">Tambah</button>
+                                    </div>
+                                    <div class="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto custom-scrollbar">
+                                        <template x-for="m in (data.settings.daftarMapel || [])" :key="m">
+                                            <span class="inline-flex items-center gap-1.5 px-3 py-1 bg-white border border-blue-200 text-slate-700 rounded-full text-[10px] font-bold">
+                                                <span x-text="m"></span>
+                                                <button type="button" @click="removeMapelSetting(m)" class="text-slate-400 hover:text-red-500"><i class="ph-bold ph-x"></i></button>
+                                            </span>
+                                        </template>
+                                    </div>
+                                </div>
 
                                 <!-- Konfigurasi Penyimpanan File Besar (Cloudinary) -->
                                 <div class="p-5 bg-emerald-50/70 rounded-2xl border border-emerald-200">
                                     <h4 class="text-[11px] font-black text-emerald-800 uppercase tracking-widest mb-1">Penyimpanan File Besar (Cloudinary - Opsional)</h4>
-                                    <p class="text-[10px] text-emerald-700 font-medium mb-4 leading-relaxed">Jika dikosongkan, upload file otomatis tersimpan di Firebase (maks. 2MB/file). Isi konfigurasi Cloudinary gratis di bawah untuk mendukung upload tugas & materi hingga 25MB.</p>
+                                    <p class="text-[10px] text-emerald-700 font-medium mb-4 leading-relaxed">Jika dikosongkan, upload dokumen otomatis tersimpan di Firebase (maks. 3MB/file; foto HP otomatis dikompres agar selalu lolos). Isi konfigurasi Cloudinary gratis di bawah untuk mendukung upload dokumen besar hingga 25MB.</p>
                                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                         <div><label class="block text-[9px] font-black text-emerald-700 mb-1 uppercase">Cloud Name</label><input type="text" x-model="data.settings.cloudinaryCloudName" placeholder="contoh: dxyz12345" class="w-full px-4 py-2.5 text-xs border border-emerald-200 rounded-xl outline-none bg-white font-bold"></div>
                                         <div><label class="block text-[9px] font-black text-emerald-700 mb-1 uppercase">Unsigned Upload Preset</label><input type="text" x-model="data.settings.cloudinaryUploadPreset" placeholder="contoh: lms_unsigned" class="w-full px-4 py-2.5 text-xs border border-emerald-200 rounded-xl outline-none bg-white font-bold"></div>
@@ -1774,10 +2601,35 @@
         <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-sm m-4 border border-slate-100">
             <div class="flex items-center mb-6"><i class="ph-bold ph-lock-key text-2xl text-[#1e3a8a] mr-3"></i><h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Ganti Password</h3></div>
             <form @submit.prevent="submitChangePassword()" class="space-y-4">
+                <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Password Lama</label><input type="password" x-model="changePasswordForm.passwordLama" required placeholder="Masukkan password saat ini" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div>
                 <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Password Baru</label><input type="password" x-model="changePasswordForm.passwordBaru" required placeholder="Minimal 6 karakter" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div>
                 <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Konfirmasi</label><input type="password" x-model="changePasswordForm.konfirmasiPassword" required placeholder="Ulangi password baru" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div>
                 <div class="pt-5 flex space-x-3 border-t border-slate-100 mt-2"><button type="button" @click="showChangePasswordModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase">Batal</button><button type="submit" class="flex-1 py-3 bg-[#1e3a8a] text-white rounded-xl text-[11px] font-black uppercase">Simpan</button></div>
             </form>
+        </div>
+    </div>
+
+    <!-- Modal Restore Backup JSON -->
+    <div x-show="showRestoreModal" class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
+        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-md m-4 border border-slate-100">
+            <div class="flex items-center mb-4">
+                <div class="w-10 h-10 bg-amber-50 text-amber-600 rounded-full flex items-center justify-center mr-3"><i class="ph-bold ph-warning-circle text-xl"></i></div>
+                <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Restore Database JSON</h3>
+            </div>
+            <p class="text-[11px] text-slate-500 mb-5 leading-relaxed">Pilih file backup <span class="font-bold text-slate-700">.json</span> hasil ekspor sebelumnya. Koleksi yang terdapat di file akan menimpa koleksi terkait di Firebase.</p>
+            <div class="border-2 border-dashed border-amber-200 rounded-2xl p-6 flex flex-col items-center justify-center text-center cursor-pointer relative hover:bg-amber-50/40 mb-4">
+                <input type="file" accept=".json,application/json" @change="handleRestoreFileSelect($event)" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10">
+                <i class="ph-fill ph-file-code text-4xl text-amber-500 mb-2"></i>
+                <p class="text-xs font-black text-slate-700 truncate w-full" x-text="restoreForm.fileName || 'Pilih File Backup (.json)'"></p>
+            </div>
+            <div x-show="restoreForm.summary" class="mb-5 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] font-bold text-emerald-700" x-text="restoreForm.summary"></div>
+            <div class="flex space-x-3">
+                <button type="button" @click="showRestoreModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase">Batal</button>
+                <button type="button" @click="executeRestoreJSON()" :disabled="!restoreForm.data || restoreForm.isRestoring" class="flex-1 py-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[11px] font-black uppercase disabled:opacity-50 flex justify-center items-center">
+                    <span x-show="!restoreForm.isRestoring">Mulai Restore</span>
+                    <div x-show="restoreForm.isRestoring" class="animate-spin rounded-full h-4 w-4 border-b-2 border-white" style="display:none"></div>
+                </button>
+            </div>
         </div>
     </div>
 
@@ -1802,18 +2654,35 @@
     <!-- Modal Upload Jawaban Tugas -->
     <div x-show="showUploadTugasModal" class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
         <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-sm m-4 border border-slate-100">
-            <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-6">Upload Jawaban Tugas</h3>
-            <form @submit.prevent="processUploadTugas()" class="space-y-6">
+            <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-1">Upload Jawaban Tugas</h3>
+            <p x-show="uploadTugasForm.tugasJudul" class="text-[11px] font-bold text-[#1e3a8a] mb-5 truncate" x-text="uploadTugasForm.tugasJudul"></p>
+            <form @submit.prevent="processUploadTugas()" class="space-y-4">
                 <div>
-                    <label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">File Tugas (PDF/JPG/PNG/DOC/ZIP)</label>
-                    <div class="border-2 border-dashed border-slate-200 rounded-2xl p-8 flex flex-col items-center justify-center text-center hover:bg-emerald-50/50 cursor-pointer relative border-emerald-100">
-                        <input type="file" accept=".pdf, .jpg, .jpeg, .png, .doc, .docx, .zip" required class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" @change="handleTugasFileUpload($event)">
-                        <i class="ph-fill ph-file-arrow-up text-5xl text-[#10b981] mb-3"></i><p class="text-xs font-black text-slate-700 truncate w-full px-2" x-text="uploadTugasForm.fileName || 'Pilih File Tugas'"></p>
+                    <label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">File Tugas (Foto / PDF / Word / PPT / ZIP)</label>
+                    <div class="border-2 border-dashed border-emerald-200 rounded-2xl p-7 flex flex-col items-center justify-center text-center hover:bg-emerald-50/50 cursor-pointer relative transition-colors">
+                        <input id="inputUploadTugasFile" type="file" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar,.txt" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" @change="handleTugasFileUpload($event)">
+                        <i x-show="!uploadTugasForm.isPreparing" class="ph-fill ph-file-arrow-up text-5xl text-[#10b981] mb-2"></i>
+                        <div x-show="uploadTugasForm.isPreparing" class="animate-spin rounded-full h-9 w-9 border-b-2 border-[#10b981] mb-3" style="display:none"></div>
+                        <p class="text-xs font-black text-slate-700 truncate w-full px-2" x-text="uploadTugasForm.fileName || 'Tap / Klik untuk Pilih File'"></p>
+                        <p x-show="uploadTugasForm.fileSizeText" class="text-[10px] font-bold text-slate-400 mt-1" x-text="'Ukuran siap kirim: ' + uploadTugasForm.fileSizeText"></p>
+                        <p x-show="!uploadTugasForm.fileName" class="text-[10px] text-slate-400 mt-1">Foto besar dari kamera HP otomatis dikompres</p>
                     </div>
                 </div>
-                <div class="flex space-x-3">
-                    <button type="button" @click="showUploadTugasModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase tracking-wider">Batal</button>
-                    <button type="submit" :disabled="!uploadTugasForm.fileData || uploadTugasForm.isUploading" class="flex-1 bg-[#1e3a8a] text-white font-black py-3 rounded-xl text-[11px] uppercase tracking-wider disabled:opacity-50 flex justify-center">
+                <div x-show="uploadTugasForm.compressedInfo" class="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[10px] font-bold text-emerald-700 flex items-center" style="display:none">
+                    <i class="ph-bold ph-sparkle mr-1.5 text-sm shrink-0"></i>
+                    <span x-text="uploadTugasForm.compressedInfo"></span>
+                </div>
+                <div x-show="uploadTugasForm.statusText" class="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-[10px] font-bold text-[#1e3a8a] flex items-center" style="display:none">
+                    <div class="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-[#1e3a8a] mr-2 shrink-0"></div>
+                    <span x-text="uploadTugasForm.statusText"></span>
+                </div>
+                <div x-show="uploadTugasForm.errorText" class="p-3 bg-red-50 border border-red-200 rounded-xl text-[11px] font-bold text-red-600 flex items-start" style="display:none">
+                    <i class="ph-fill ph-warning-circle text-base mr-2 shrink-0 mt-0.5"></i>
+                    <span x-text="uploadTugasForm.errorText"></span>
+                </div>
+                <div class="flex space-x-3 pt-1">
+                    <button type="button" :disabled="uploadTugasForm.isUploading" @click="showUploadTugasModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase tracking-wider disabled:opacity-50">Batal</button>
+                    <button type="submit" :disabled="!uploadTugasForm.fileObj || uploadTugasForm.isPreparing || uploadTugasForm.isUploading" class="flex-1 bg-[#1e3a8a] hover:bg-[#1e40af] text-white font-black py-3 rounded-xl text-[11px] uppercase tracking-wider disabled:opacity-50 flex justify-center items-center">
                         <span x-show="!uploadTugasForm.isUploading">Upload File</span>
                         <div x-show="uploadTugasForm.isUploading" class="animate-spin rounded-full h-4 w-4 border-b-2 border-white" style="display:none"></div>
                     </button>
@@ -1901,17 +2770,17 @@
             <form @submit.prevent="saveRecord('Kelas', kelasForm, () => { showKelasModal = false })" class="space-y-4">
                 <div>
                     <label class="block text-[9px] font-black text-slate-500 mb-1 ml-1 uppercase">Kode / Nama Kelas</label>
-                    <select x-model="kelasForm.namaKelas" required class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold">
-                        <option value="" disabled selected>Pilih Kelas...</option>
-                        <template x-for="k in getDaftarKelas()" :key="k"><option :value="k" x-text="k"></option></template>
-                    </select>
+                    <input type="text" list="kelasPresetDatalist" x-model="kelasForm.namaKelas" required placeholder="Contoh: X.1, XI IPA 2" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold">
+                    <datalist id="kelasPresetDatalist">
+                        <template x-for="k in getKelasPresetSuggestions()" :key="k"><option :value="k"></option></template>
+                    </datalist>
                 </div>
                 <div>
-                    <label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Wali Kelas</label>
-                    <select x-model="kelasForm.waliKelas" required class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-slate-50">
-                        <option value="" disabled selected>Pilih Wali Kelas...</option>
-                        <template x-for="w in getWaliKelasList()" :key="w"><option :value="w" x-text="w"></option></template>
-                    </select>
+                    <label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Wali Kelas (Otomatis dari Data Guru)</label>
+                    <input type="text" list="waliKelasDatalist" x-model="kelasForm.waliKelas" required placeholder="Pilih atau ketik nama wali kelas..." class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-slate-50">
+                    <datalist id="waliKelasDatalist">
+                        <template x-for="w in getWaliKelasList()" :key="w"><option :value="w"></option></template>
+                    </datalist>
                 </div>
                 <div class="pt-5 flex space-x-3 border-t border-slate-100"><button type="button" @click="showKelasModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase">Batal</button><button type="submit" class="flex-1 py-3 bg-[#1e3a8a] text-white rounded-xl text-[11px] font-black uppercase">Simpan</button></div>
             </form>
@@ -1942,7 +2811,7 @@
                     </div>
                     <div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Ruang</label><input type="text" x-model="jadwalForm.ruang" required class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-slate-50"></div>
                 </div>
-                <div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Guru</label><input type="text" x-model="jadwalForm.guru" required class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-slate-50"></div>
+                <div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Guru</label><input type="text" list="waliKelasDatalist" x-model="jadwalForm.guru" required class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-slate-50"></div>
                 <div class="pt-5 flex space-x-3 border-t border-slate-100"><button type="button" @click="showJadwalModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase tracking-wider">Batal</button><button type="submit" class="flex-1 py-3 bg-[#1e3a8a] text-white rounded-xl text-[11px] font-black uppercase tracking-wider">Simpan</button></div>
             </form>
         </div>
@@ -1952,10 +2821,13 @@
         <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-md m-4 border border-slate-100">
             <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-6" x-text="userForm.isEdit ? 'Ubah Pengguna' : 'Daftar Pengguna'"></h3>
             <form @submit.prevent="saveRecord('Pengguna', userForm, () => { showUserModal = false })" class="space-y-4">
-                <div class="grid grid-cols-2 gap-4"><div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">ID / NIS / Username</label><input type="text" x-model="userForm.username" required class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div><div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Password</label><input type="text" x-model="userForm.password" required class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div></div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">ID / NIS / Username</label><input type="text" x-model="userForm.username" required class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div>
+                    <div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase" x-text="userForm.isEdit ? 'Password Baru (Opsional)' : 'Password'"></label><input type="password" x-model="userForm.password" :required="!userForm.isEdit" :placeholder="userForm.isEdit ? 'Kosongkan jika tetap' : 'Min. 6 karakter'" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div>
+                </div>
                 <div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Nama Lengkap</label><input type="text" x-model="userForm.nama" required class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div>
                 <div class="grid grid-cols-2 gap-4"><div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Role Akses</label><select x-model="userForm.role" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"><option value="Siswa">Siswa</option><option value="Guru">Guru</option><option value="Admin">Admin</option></select></div><div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Status</label><select x-model="userForm.status" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"><option value="Aktif">Aktif</option><option value="Nonaktif">Nonaktif</option></select></div></div>
-                <div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Keterangan / Kelas</label><input type="text" x-model="userForm.info" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div>
+                <div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Keterangan / Kelas</label><input type="text" list="kelasPresetDatalist" x-model="userForm.info" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div>
                 <div class="pt-5 flex space-x-3 border-t border-slate-100"><button type="button" @click="showUserModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase">Batal</button><button type="submit" class="flex-1 py-3 bg-[#1e3a8a] text-white rounded-xl text-[11px] font-black uppercase">Simpan</button></div>
             </form>
         </div>
