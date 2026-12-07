@@ -56,6 +56,58 @@
         const SETTINGS_CACHE_KEY = "lms_cache_settings_v2";
         const BOOTSTRAP_CACHE_PREFIX = "lms_cache_boot_v2_";
 
+        // Penyimpanan Blob/File mentah di luar Alpine reactive Proxy (mencegah bug Proxy(File) di iOS/iPad/Android/Chrome)
+        const _rawUploadStore = {
+            tugas: null,
+            tugasUploadedCache: null,
+            chat: null,
+            general: null,
+            modulAjar: null,
+            prosem: null,
+            prota: null
+        };
+
+        // Konversi DataURL -> Blob murni JS (anti gagal fetch(data:) >2MB di iOS/iPadOS Safari)
+        function dataUrlToBlob(dataUrl, fallbackMime = 'application/octet-stream') {
+            const parts = String(dataUrl || '').split(',');
+            if (parts.length < 2) throw new Error('Format data file rusak.');
+            const mimeMatch = parts[0].match(/:(.*?);/);
+            const mime = (mimeMatch && mimeMatch[1]) || fallbackMime;
+            const binStr = atob(parts[1]);
+            const len = binStr.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
+            return new Blob([bytes], { type: mime });
+        }
+
+        // Salin file ke Blob memori segera saat dipilih (anti Android content:// permission expired / NotReadableError)
+        function readBlobAsArrayBuffer(blob) {
+            if (blob && typeof blob.arrayBuffer === 'function') {
+                return blob.arrayBuffer();
+            }
+            return new Promise((resolve, reject) => {
+                const r = new FileReader();
+                r.onload = (ev) => resolve(ev.target.result);
+                r.onerror = () => reject(new Error('Gagal membaca file dari perangkat. Jika file berasal dari Google Drive/iCloud, unduh dulu ke penyimpanan perangkat lalu coba lagi.'));
+                r.readAsArrayBuffer(blob);
+            });
+        }
+
+        function inferMimeType(fileName, rawType) {
+            if (rawType && rawType !== 'application/octet-stream') return rawType;
+            const ext = String(fileName || '').split('.').pop().toLowerCase();
+            const map = {
+                pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
+                webp: 'image/webp', gif: 'image/gif', heic: 'image/heic', heif: 'image/heif',
+                doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                zip: 'application/zip', rar: 'application/x-rar-compressed', txt: 'text/plain',
+                mp4: 'video/mp4', mp3: 'audio/mpeg'
+            };
+            return map[ext] || rawType || 'application/octet-stream';
+        }
+
         // Lazy-load SheetJS (~850KB) hanya saat fitur Import/Export Excel benar-benar dipakai
         let _xlsxLoadPromise = null;
         function ensureXlsxLoaded() {
@@ -441,7 +493,18 @@
                 }
 
                 if (action === 'file') {
-                    return await fbApi.get(`Files/${encodeURIComponent(params.id || '')}`);
+                    const fileRec = await fbApi.get(`Files/${encodeURIComponent(params.id || '')}`);
+                    if (!fileRec) return null;
+                    if (fileRec.isChunked && fileRec.chunks) {
+                        const chunkArr = Array.isArray(fileRec.chunks)
+                            ? fileRec.chunks
+                            : Object.keys(fileRec.chunks).sort((a, b) => Number(a) - Number(b)).map(k => fileRec.chunks[k]);
+                        return {
+                            ...fileRec,
+                            data: chunkArr.filter(Boolean).join('')
+                        };
+                    }
+                    return fileRec;
                 }
 
                 if (action === 'backup') {
@@ -457,17 +520,52 @@
 
                 if (action === 'upload_file') {
                     const dataUrl = String(body.data || '');
+                    const onProgress = typeof body.onProgress === 'function' ? body.onProgress : null;
                     if (!dataUrl.startsWith('data:')) throw new Error('Data file tidak valid.');
-                    if (dataUrl.length > 5.8 * 1024 * 1024) throw new Error('Ukuran file melebihi batas 4MB untuk penyimpanan langsung.');
+                    if (dataUrl.length > 17 * 1024 * 1024) throw new Error('Ukuran file melebihi batas maksimal 12MB untuk penyimpanan langsung.');
                     const fileId = 'F' + Date.now() + Math.floor(Math.random() * 1000);
+                    const safeName = String(body.name || 'dokumen').slice(0, 180);
+                    const safeMime = String(body.mimeType || 'application/octet-stream').slice(0, 100);
+                    const CHUNK_SIZE = 900 * 1024; // ~900KB per potongan agar stabil di HP/WiFi sekolah
+
+                    if (dataUrl.length <= 1500 * 1024) {
+                        if (onProgress) onProgress(35);
+                        await fbApi.put(`Files/${fileId}`, {
+                            id: fileId,
+                            name: safeName,
+                            mimeType: safeMime,
+                            data: dataUrl,
+                            uploadedBy: me.id,
+                            uploadedAt: new Date().toISOString()
+                        }, 45000);
+                        if (onProgress) onProgress(100);
+                        return { success: true, url: `fbfile://${fileId}`, id: fileId };
+                    }
+
+                    // Upload Bertahap (Chunked) agar file 1.5MB - 12MB tetap lancar di sinyal lemah
+                    const totalChunks = Math.ceil(dataUrl.length / CHUNK_SIZE);
+                    if (onProgress) onProgress(5);
                     await fbApi.put(`Files/${fileId}`, {
                         id: fileId,
-                        name: String(body.name || 'dokumen').slice(0, 180),
-                        mimeType: String(body.mimeType || 'application/octet-stream').slice(0, 100),
-                        data: dataUrl,
+                        name: safeName,
+                        mimeType: safeMime,
+                        isChunked: true,
+                        totalChunks,
                         uploadedBy: me.id,
                         uploadedAt: new Date().toISOString()
-                    }, 45000);
+                    }, 30000);
+
+                    try {
+                        for (let i = 0; i < totalChunks; i++) {
+                            const slice = dataUrl.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+                            await fbApi.put(`Files/${fileId}/chunks/${i}`, slice, 45000);
+                            if (onProgress) onProgress(Math.min(98, Math.round(((i + 1) / totalChunks) * 95)));
+                        }
+                    } catch (chunkErr) {
+                        fbApi.delete(`Files/${fileId}`).catch(() => {});
+                        throw chunkErr;
+                    }
+                    if (onProgress) onProgress(100);
                     return { success: true, url: `fbfile://${fileId}`, id: fileId };
                 }
 
@@ -831,7 +929,10 @@
                 showChangePasswordModal: false, changePasswordForm: { passwordLama: '', passwordBaru: '', konfirmasiPassword: '' },
                 showDetailMateriModal: false, selectedMateri: null,
                 showNilaiModal: false, activeTaskForGrading: null, studentGrades: {},
-                showUploadTugasModal: false, uploadTugasForm: { tugasId: '', tugasJudul: '', fileObj: null, fileData: null, fileName: '', mimeType: '', fileSizeText: '', compressedInfo: '', statusText: '', errorText: '', isPreparing: false, isUploading: false },
+                showUploadTugasModal: false,
+                uploadTugasForm: { tugasId: '', tugasJudul: '', uploadMode: 'file', externalLink: '', hasReadyFile: false, fileName: '', mimeType: '', fileSizeText: '', compressedInfo: '', statusText: '', errorText: '', progress: 0, isDragging: false, isPreparing: false, isUploading: false },
+                showFilePreviewModal: false,
+                filePreview: { name: '', mimeType: '', blobUrl: '', isImage: false, isPdf: false },
                 showDeleteConfirmModal: false, itemToDelete: { sheet: '', id: '', title: '' },
 
                 menuItems: [
@@ -1302,8 +1403,9 @@
                 },
 
                 // =================================================================
-                // ENGINE UPLOAD FILE ANTI-GAGAL
-                // (Auto Kompres Foto + Retry/Timeout + Cloudinary + Fallback Firebase <=3MB)
+                // ENGINE UPLOAD FILE UNIVERSAL (HP, iPAD, TABLET, LAPTOP, PC)
+                // Anti Proxy(File), Anti Android URI Expiry, Auto Kompres Foto,
+                // Progress Bar Real-time, Cloudinary + Fallback Chunked Firebase 12MB
                 // =================================================================
                 formatFileSize(bytes) {
                     if (!bytes || isNaN(bytes)) return '0 B';
@@ -1312,43 +1414,44 @@
                     return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
                 },
 
-                isCompressibleImage(file) {
+                isCompressibleImage(file, fileName = '') {
                     if (!file) return false;
                     const mime = String(file.type || '').toLowerCase();
                     if (mime === 'image/gif' || mime === 'image/svg+xml') return false;
                     if (mime.startsWith('image/')) return true;
-                    return /\.(jpe?g|png|webp|bmp)$/i.test(file.name || '');
+                    return /\.(jpe?g|png|webp|bmp)$/i.test(fileName || file.name || '');
                 },
 
-                readFileAsDataUrl(file) {
+                readFileAsDataUrl(blob) {
                     return new Promise((resolve, reject) => {
                         const reader = new FileReader();
                         reader.onload = (ev) => resolve(ev.target.result);
-                        reader.onerror = () => reject(new Error('Gagal membaca file dari perangkat. Jika file berasal dari Google Drive/Cloud, unduh dulu ke memori HP lalu pilih ulang.'));
+                        reader.onerror = () => reject(new Error('Gagal membaca file dari perangkat. Jika file berasal dari Google Drive/iCloud, unduh dulu ke memori perangkat lalu coba lagi.'));
                         reader.onabort = () => reject(new Error('Pembacaan file dibatalkan.'));
-                        reader.readAsDataURL(file);
+                        reader.readAsDataURL(blob);
                     });
                 },
 
-                async compressImageIfNeeded(file, targetMaxBytes = 1.4 * 1024 * 1024) {
-                    if (!this.isCompressibleImage(file) || file.size <= 700 * 1024) {
-                        return { file, compressed: false, originalSize: file.size, finalSize: file.size };
+                async compressImageIfNeeded(rawBlob, originalName = 'gambar.jpg', targetMaxBytes = 1.2 * 1024 * 1024) {
+                    if (!this.isCompressibleImage(rawBlob, originalName) || rawBlob.size <= 550 * 1024) {
+                        return { blob: rawBlob, name: originalName, mimeType: inferMimeType(originalName, rawBlob.type), compressed: false, originalSize: rawBlob.size, finalSize: rawBlob.size };
                     }
-                    const objectUrl = URL.createObjectURL(file);
+                    const objectUrl = URL.createObjectURL(rawBlob);
                     try {
                         const img = await new Promise((resolve, reject) => {
                             const image = new Image();
                             image.onload = () => resolve(image);
-                            image.onerror = () => reject(new Error('Format gambar tidak dapat dikompres otomatis.'));
+                            image.onerror = () => reject(new Error('Format gambar tidak didukung Canvas.'));
                             image.src = objectUrl;
                         });
 
                         const renderToBlob = (maxDim, quality) => new Promise((resolve, reject) => {
                             let w = img.naturalWidth || img.width;
                             let h = img.naturalHeight || img.height;
+                            if (!w || !h) return reject(new Error('Dimensi gambar tidak valid.'));
                             if (w > maxDim || h > maxDim) {
-                                if (w >= h) { h = Math.round(h * (maxDim / w)); w = maxDim; }
-                                else { w = Math.round(w * (maxDim / h)); h = maxDim; }
+                                if (w >= h) { h = Math.max(1, Math.round(h * (maxDim / w))); w = maxDim; }
+                                else { w = Math.max(1, Math.round(w * (maxDim / h))); h = maxDim; }
                             }
                             const canvas = document.createElement('canvas');
                             canvas.width = w;
@@ -1357,143 +1460,194 @@
                             ctx.fillStyle = '#ffffff';
                             ctx.fillRect(0, 0, w, h);
                             ctx.drawImage(img, 0, 0, w, h);
-                            canvas.toBlob((blob) => {
-                                if (!blob) return reject(new Error('Gagal mengonversi gambar.'));
-                                resolve(blob);
-                            }, 'image/jpeg', quality);
+
+                            const fallbackDataUrl = () => {
+                                try {
+                                    const dUrl = canvas.toDataURL('image/jpeg', quality);
+                                    resolve(dataUrlToBlob(dUrl, 'image/jpeg'));
+                                } catch (err) {
+                                    reject(err);
+                                }
+                            };
+
+                            if (typeof canvas.toBlob === 'function') {
+                                canvas.toBlob((blob) => {
+                                    if (blob && blob.size > 0) resolve(blob);
+                                    else fallbackDataUrl();
+                                }, 'image/jpeg', quality);
+                            } else {
+                                fallbackDataUrl();
+                            }
                         });
 
                         let blob = await renderToBlob(1600, 0.80);
-                        if (blob.size > targetMaxBytes) {
-                            blob = await renderToBlob(1280, 0.68);
-                        }
-                        if (blob.size > targetMaxBytes) {
-                            blob = await renderToBlob(1024, 0.58);
+                        if (blob.size > targetMaxBytes) blob = await renderToBlob(1280, 0.68);
+                        if (blob.size > targetMaxBytes) blob = await renderToBlob(1024, 0.58);
+
+                        if (blob.size >= rawBlob.size) {
+                            return { blob: rawBlob, name: originalName, mimeType: inferMimeType(originalName, rawBlob.type), compressed: false, originalSize: rawBlob.size, finalSize: rawBlob.size };
                         }
 
-                        if (blob.size >= file.size) {
-                            return { file, compressed: false, originalSize: file.size, finalSize: file.size };
-                        }
-
-                        const baseName = (file.name || 'gambar').replace(/\.[^\/.]+$/, '');
-                        const newFile = new File([blob], `${baseName}.jpg`, { type: 'image/jpeg', lastModified: Date.now() });
-                        return { file: newFile, compressed: true, originalSize: file.size, finalSize: newFile.size };
+                        const baseName = (originalName || 'foto_tugas').replace(/\.[^\/.]+$/, '');
+                        return {
+                            blob,
+                            name: `${baseName}.jpg`,
+                            mimeType: 'image/jpeg',
+                            compressed: true,
+                            originalSize: rawBlob.size,
+                            finalSize: blob.size
+                        };
                     } catch (e) {
                         console.warn('Skip kompresi otomatis:', e.message);
-                        return { file, compressed: false, originalSize: file.size, finalSize: file.size };
+                        return { blob: rawBlob, name: originalName, mimeType: inferMimeType(originalName, rawBlob.type), compressed: false, originalSize: rawBlob.size, finalSize: rawBlob.size };
                     } finally {
                         URL.revokeObjectURL(objectUrl);
                     }
                 },
 
-                async fetchWithTimeoutAndRetry(url, options = {}, timeoutMs = 45000, maxRetries = 2) {
-                    let lastErr = null;
-                    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-                        const controller = new AbortController();
-                        const timer = setTimeout(() => controller.abort(), timeoutMs);
-                        try {
-                            const res = await fetch(url, { ...options, signal: controller.signal });
-                            clearTimeout(timer);
-                            if (res.status >= 500 || res.status === 429) {
-                                lastErr = new Error(`Server sibuk (HTTP ${res.status}).`);
-                                if (attempt < maxRetries) {
-                                    await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
-                                    continue;
-                                }
-                            }
-                            return res;
-                        } catch (err) {
-                            clearTimeout(timer);
-                            lastErr = err.name === 'AbortError'
-                                ? new Error('Waktu upload habis (koneksi lambat). Coba lagi.')
-                                : new Error('Koneksi internet terputus saat mengunggah.');
-                            if (attempt < maxRetries) {
-                                await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
-                                continue;
-                            }
-                        }
+                // Salin file dari input OS ke Blob RAM aman (mengatasi Android/iOS URI expire)
+                async prepareSafeBlob(file, hasCloudinary, onStatus = null) {
+                    const origName = file.name || `tugas_${Date.now()}`;
+                    const origMime = inferMimeType(origName, file.type);
+
+                    if (this.isCompressibleImage(file, origName) && file.size > 550 * 1024) {
+                        if (onStatus) onStatus('Mengompres foto agar cepat terunggah...');
+                        const comp = await this.compressImageIfNeeded(file, origName, hasCloudinary ? 2.2 * 1024 * 1024 : 1.2 * 1024 * 1024);
+                        if (comp.compressed) return comp;
                     }
-                    throw lastErr || new Error('Gagal terhubung ke server upload.');
+
+                    // Untuk file <= 12MB, salin langsung ke Blob memori agar kebal Android/iOS permission revoke
+                    if (file.size <= 12 * 1024 * 1024) {
+                        if (onStatus) onStatus('Membaca file dari perangkat...');
+                        const buf = await readBlobAsArrayBuffer(file);
+                        const safeBlob = new Blob([buf], { type: origMime });
+                        return { blob: safeBlob, name: origName, mimeType: origMime, compressed: false, originalSize: file.size, finalSize: safeBlob.size };
+                    }
+
+                    // File 12MB-25MB (mode Cloudinary): simpan referensi asli di luar Alpine Proxy
+                    return { blob: file, name: origName, mimeType: origMime, compressed: false, originalSize: file.size, finalSize: file.size };
                 },
 
-                async uploadFileUniversal(fileObj, base64Data, fileName, mimeType, folder = 'lms_uploads', onStatus = null) {
+                uploadToCloudinaryWithProgress(url, formData, timeoutMs = 60000, onProgress = null) {
+                    return new Promise((resolve, reject) => {
+                        const xhr = new XMLHttpRequest();
+                        xhr.open('POST', url, true);
+                        xhr.timeout = timeoutMs;
+                        if (xhr.upload && onProgress) {
+                            xhr.upload.onprogress = (ev) => {
+                                if (ev.lengthComputable && ev.total > 0) {
+                                    onProgress(Math.min(95, Math.round((ev.loaded / ev.total) * 95)));
+                                }
+                            };
+                        }
+                        xhr.onload = () => {
+                            let json = {};
+                            try { json = JSON.parse(xhr.responseText || '{}'); } catch {}
+                            if (xhr.status >= 200 && xhr.status < 300 && json.secure_url) {
+                                if (onProgress) onProgress(100);
+                                resolve(json.secure_url);
+                            } else {
+                                reject(new Error(json.error?.message || `Cloudinary HTTP ${xhr.status}`));
+                            }
+                        };
+                        xhr.onerror = () => reject(new Error('Koneksi ke server cloud terputus.'));
+                        xhr.ontimeout = () => reject(new Error('Waktu upload ke cloud habis.'));
+                        xhr.send(formData);
+                    });
+                },
+
+                async uploadFileUniversal(rawBlob, base64Data, fileName, mimeType, folder = 'lms_uploads', onStatus = null, onProgress = null) {
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        throw new Error('Perangkat sedang offline. Aktifkan WiFi atau data seluler lalu coba lagi.');
+                    }
+
                     const cloudName = (this.data.settings.cloudinaryCloudName || '').trim();
                     const uploadPreset = (this.data.settings.cloudinaryUploadPreset || '').trim();
                     const hasCloudinary = Boolean(cloudName && uploadPreset);
-                    const FALLBACK_MAX_BYTES = 4 * 1024 * 1024; // 4MB langsung ke Firebase RTDB
+                    const FALLBACK_MAX_BYTES = 12 * 1024 * 1024; // 12MB via Chunked Firebase!
 
-                    let workingFile = fileObj || null;
-                    let workingName = fileName || (workingFile ? workingFile.name : 'dokumen');
-                    let workingMime = mimeType || (workingFile ? workingFile.type : '') || 'application/octet-stream';
+                    let workingBlob = rawBlob || null;
+                    let workingName = fileName || (workingBlob && workingBlob.name) || 'dokumen';
+                    let workingMime = inferMimeType(workingName, mimeType || (workingBlob ? workingBlob.type : ''));
                     let workingBase64 = base64Data || null;
 
-                    if (workingFile && this.isCompressibleImage(workingFile) && workingFile.size > 700 * 1024) {
+                    if (workingBlob && this.isCompressibleImage(workingBlob, workingName) && workingBlob.size > 550 * 1024) {
                         if (onStatus) onStatus('Mengompres gambar agar cepat terunggah...');
-                        const comp = await this.compressImageIfNeeded(workingFile, hasCloudinary ? 2.5 * 1024 * 1024 : 1.4 * 1024 * 1024);
+                        const comp = await this.compressImageIfNeeded(workingBlob, workingName, hasCloudinary ? 2.2 * 1024 * 1024 : 1.2 * 1024 * 1024);
                         if (comp.compressed) {
-                            workingFile = comp.file;
-                            workingName = comp.file.name;
-                            workingMime = comp.file.type;
-                            workingBase64 = null; // baca ulang jika nanti perlu fallback Firebase
+                            workingBlob = comp.blob;
+                            workingName = comp.name;
+                            workingMime = comp.mimeType;
+                            workingBase64 = null;
                         }
                     }
 
                     let cloudinaryError = null;
-                    if (hasCloudinary && workingFile) {
-                        const isRawDoc = /\.(docx?|xlsx?|pptx?|zip|rar|txt|csv)$/i.test(workingName);
+                    if (hasCloudinary && workingBlob) {
+                        const isRawDoc = /\.(docx?|xlsx?|pptx?|zip|rar|txt|csv|pdf)$/i.test(workingName);
                         const endpoints = isRawDoc ? ['raw', 'auto'] : ['auto', 'raw'];
                         for (const resourceType of endpoints) {
-                            try {
-                                if (onStatus) onStatus('Mengunggah file ke server cloud...');
-                                const formData = new FormData();
-                                formData.append('file', workingFile);
-                                formData.append('upload_preset', uploadPreset);
-                                formData.append('folder', folder);
+                            for (let attempt = 0; attempt < 2; attempt++) {
+                                try {
+                                    if (onStatus) onStatus(attempt > 0 ? 'Mencoba ulang upload cloud...' : 'Mengunggah file ke server cloud...');
+                                    const formData = new FormData();
+                                    formData.append('file', workingBlob, workingName);
+                                    formData.append('upload_preset', uploadPreset);
+                                    formData.append('folder', folder);
 
-                                const res = await this.fetchWithTimeoutAndRetry(
-                                    `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/upload`,
-                                    { method: 'POST', body: formData },
-                                    45000,
-                                    1
-                                );
-                                const data = await res.json().catch(() => ({}));
-                                if (res.ok && data.secure_url) {
-                                    return { success: true, url: data.secure_url, fileName: workingName };
+                                    const secureUrl = await this.uploadToCloudinaryWithProgress(
+                                        `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/upload`,
+                                        formData,
+                                        60000,
+                                        onProgress
+                                    );
+                                    return { success: true, url: secureUrl, fileName: workingName };
+                                } catch (e) {
+                                    cloudinaryError = e.message;
+                                    if (attempt === 0) await new Promise(r => setTimeout(r, 800));
                                 }
-                                cloudinaryError = data.error?.message || `Cloudinary HTTP ${res.status}`;
-                            } catch (e) {
-                                cloudinaryError = e.message;
                             }
                         }
-                        console.warn('Cloudinary gagal, mencoba fallback Firebase:', cloudinaryError);
+                        console.warn('Cloudinary gagal, mencoba fallback Firebase Chunked:', cloudinaryError);
                     }
 
-                    // Fallback ke penyimpanan langsung Firebase RTDB (aman hingga 4MB)
-                    if (workingFile && workingFile.size > FALLBACK_MAX_BYTES) {
+                    // Fallback ke penyimpanan Firebase RTDB (otomatis chunked hingga 12MB!)
+                    if (workingBlob && workingBlob.size > FALLBACK_MAX_BYTES) {
+                        const sizeStr = this.formatFileSize(workingBlob.size);
                         if (cloudinaryError) {
-                            throw new Error(`Upload cloud gagal (${cloudinaryError}) dan ukuran file (${this.formatFileSize(workingFile.size)}) melebihi batas cadangan 4MB. Perkecil ukuran file lalu coba lagi.`);
+                            throw new Error(`Upload cloud gagal (${cloudinaryError}) dan ukuran file (${sizeStr}) melebihi batas cadangan 12MB. Gunakan tab "Link Drive/Canva" di atas untuk file sangat besar.`);
                         }
-                        throw new Error(`Ukuran file (${this.formatFileSize(workingFile.size)}) melebihi batas 4MB. Perkecil/kompres file atau minta Admin mengatur Cloudinary di Pengaturan Sistem.`);
+                        throw new Error(`Ukuran file (${sizeStr}) melebihi batas upload langsung 12MB. Perkecil file atau gunakan tab "Link Drive/Canva" di atas.`);
                     }
 
-                    if (!workingBase64 && workingFile) {
+                    if (!workingBase64 && workingBlob) {
                         if (onStatus) onStatus('Menyiapkan data file...');
-                        workingBase64 = await this.readFileAsDataUrl(workingFile);
+                        if (onProgress) onProgress(5);
+                        workingBase64 = await this.readFileAsDataUrl(workingBlob);
                     }
                     if (!workingBase64) {
                         throw new Error('Data file tidak terbaca. Silakan pilih ulang file.');
                     }
 
-                    if (onStatus) onStatus('Menyimpan file ke Firebase...');
+                    if (onStatus) onStatus('Mengunggah file ke server sekolah...');
                     const data = await apiClient.dbPost('upload_file', {
                         name: workingName,
                         mimeType: workingMime,
-                        data: workingBase64
+                        data: workingBase64,
+                        onProgress
                     });
                     if (!data || !data.url) {
-                        throw new Error('Gagal menyimpan file ke Firebase.');
+                        throw new Error('Gagal menyimpan file ke server.');
                     }
                     return { success: true, url: data.url, fileName: workingName };
+                },
+
+                closeFilePreview() {
+                    if (this.filePreview && this.filePreview.blobUrl) {
+                        try { URL.revokeObjectURL(this.filePreview.blobUrl); } catch {}
+                    }
+                    this.showFilePreviewModal = false;
+                    this.filePreview = { name: '', mimeType: '', blobUrl: '', isImage: false, isPdf: false };
                 },
 
                 async openFileLink(url, fallbackName = 'dokumen') {
@@ -1514,19 +1668,23 @@
                                 this.showInfoList('File Tidak Ditemukan', ['File ini mungkin telah dihapus dari penyimpanan.']);
                                 return;
                             }
-                            const res = await fetch(fileRec.data);
-                            const blob = await res.blob();
+                            const mime = inferMimeType(fileRec.name || fallbackName, fileRec.mimeType);
+                            const blob = dataUrlToBlob(fileRec.data, mime);
                             const blobUrl = URL.createObjectURL(blob);
-                            if (fileRec.mimeType && (fileRec.mimeType.startsWith('image/') || fileRec.mimeType === 'application/pdf')) {
-                                window.open(blobUrl, '_blank');
-                            } else {
-                                const a = document.createElement('a');
-                                a.href = blobUrl;
-                                a.download = fileRec.name || fallbackName;
-                                document.body.appendChild(a);
-                                a.click();
-                                a.remove();
+                            const fileName = fileRec.name || fallbackName;
+
+                            // Buka modal preview/unduh in-app (anti popup blocker iPhone & iPad Safari!)
+                            if (this.filePreview && this.filePreview.blobUrl) {
+                                try { URL.revokeObjectURL(this.filePreview.blobUrl); } catch {}
                             }
+                            this.filePreview = {
+                                name: fileName,
+                                mimeType: mime,
+                                blobUrl,
+                                isImage: mime.startsWith('image/'),
+                                isPdf: mime === 'application/pdf'
+                            };
+                            this.showFilePreviewModal = true;
                         } catch (err) {
                             this.handleApiError(err, 'Gagal Membuka File');
                         } finally {
@@ -1561,8 +1719,8 @@
                 async handleGenFileUpload(e, targetField = 'general') {
                     const f = e.target.files[0]; if (!f) return;
                     const hasCloudinary = Boolean(this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset);
-                    const isImg = this.isCompressibleImage(f);
-                    const maxMB = (hasCloudinary || isImg) ? 25 : 4;
+                    const isImg = this.isCompressibleImage(f, f.name);
+                    const maxMB = (hasCloudinary || isImg) ? 25 : 12;
                     if (f.size === 0) {
                         this.showInfoList('File Kosong', ['File yang dipilih berukuran 0 KB / rusak.']);
                         e.target.value = '';
@@ -1574,20 +1732,30 @@
                         return;
                     }
                     const isGeneral = (targetField === 'general' || targetField === 'materi' || targetField === 'tugas');
+                    const storeKey = isGeneral ? 'general' : targetField;
                     const uploadObj = isGeneral ? this.generalUploadForm : this.berkasUpload[targetField];
-                    uploadObj.fileObj = f;
-                    uploadObj.fileName = f.name;
-                    uploadObj.mimeType = f.type || 'application/octet-stream';
-                    uploadObj.fileData = 'ready';
-                    e.target.value = '';
+                    try {
+                        const prepared = await this.prepareSafeBlob(f, hasCloudinary);
+                        _rawUploadStore[storeKey] = prepared.blob;
+                        uploadObj.fileName = prepared.name;
+                        uploadObj.mimeType = prepared.mimeType;
+                        uploadObj.fileData = 'ready';
+                    } catch (err) {
+                        this.showInfoList('Gagal Membaca File', [err.message]);
+                    } finally {
+                        e.target.value = '';
+                    }
                 },
 
                 async processGenUpload(targetField) {
-                    const uploadState = (targetField === 'materi' || targetField === 'tugas') ? this.generalUploadForm : this.berkasUpload[targetField];
-                    if (!uploadState.fileObj) return;
+                    const isGeneral = (targetField === 'materi' || targetField === 'tugas');
+                    const storeKey = isGeneral ? 'general' : targetField;
+                    const uploadState = isGeneral ? this.generalUploadForm : this.berkasUpload[targetField];
+                    const rawBlob = _rawUploadStore[storeKey];
+                    if (!rawBlob) return;
                     uploadState.isUploading = true;
                     try {
-                        const res = await this.uploadFileUniversal(uploadState.fileObj, null, uploadState.fileName, uploadState.mimeType, 'Materi_dan_Tugas_LMS');
+                        const res = await this.uploadFileUniversal(rawBlob, null, uploadState.fileName, uploadState.mimeType, 'Materi_dan_Tugas_LMS');
                         if (res && res.success) {
                             if (targetField === 'materi') this.materiForm.fileName = res.url;
                             if (targetField === 'tugas') this.tugasForm.link = res.url;
@@ -1595,7 +1763,8 @@
                             if (targetField === 'prosem') this.berkasForm.prosem = res.url;
                             if (targetField === 'prota') this.berkasForm.prota = res.url;
                             this.showInfoList('Upload Berhasil', ['File berhasil diunggah dan tautan telah disisipkan.']);
-                            uploadState.fileObj = null; uploadState.fileData = null; uploadState.fileName = ''; uploadState.mimeType = '';
+                            _rawUploadStore[storeKey] = null;
+                            uploadState.fileData = null; uploadState.fileName = ''; uploadState.mimeType = '';
                         }
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Upload');
@@ -2171,124 +2340,196 @@
                     return todayYmd > dlYmd;
                 },
                 openUploadTugasModal(tugas) {
+                    _rawUploadStore.tugas = null;
+                    _rawUploadStore.tugasUploadedCache = null;
                     this.uploadTugasForm = {
                         tugasId: tugas.id,
                         tugasJudul: tugas.judul || '',
-                        fileObj: null,
-                        fileData: null,
+                        uploadMode: 'file',
+                        externalLink: '',
+                        hasReadyFile: false,
                         fileName: '',
                         mimeType: '',
                         fileSizeText: '',
                         compressedInfo: '',
                         statusText: '',
                         errorText: '',
+                        progress: 0,
+                        isDragging: false,
                         isPreparing: false,
                         isUploading: false
                     };
                     this.showUploadTugasModal = true;
                     setTimeout(() => {
                         const inp = document.getElementById('inputUploadTugasFile');
+                        const cam = document.getElementById('inputUploadTugasCam');
                         if (inp) inp.value = '';
+                        if (cam) cam.value = '';
                     }, 30);
                 },
 
-                async handleTugasFileUpload(e) {
-                    const f = e.target.files[0];
+                async selectTugasFileRaw(f) {
                     if (!f) return;
+                    _rawUploadStore.tugas = null;
+                    _rawUploadStore.tugasUploadedCache = null;
                     this.uploadTugasForm.errorText = '';
                     this.uploadTugasForm.compressedInfo = '';
-                    this.uploadTugasForm.fileObj = null;
-                    this.uploadTugasForm.fileData = null;
+                    this.uploadTugasForm.hasReadyFile = false;
+                    this.uploadTugasForm.progress = 0;
 
                     try {
                         if (f.size === 0) {
-                            this.uploadTugasForm.errorText = 'File kosong (0 KB) atau belum selesai diunduh dari cloud. Pastikan file tersimpan di perangkat lalu coba lagi.';
+                            this.uploadTugasForm.errorText = 'File kosong (0 KB) atau belum selesai diunduh dari Google Drive/iCloud. Simpan dulu ke memori perangkat lalu pilih ulang.';
                             return;
                         }
 
                         const hasCloudinary = Boolean(this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset);
-                        const isImg = this.isCompressibleImage(f);
+                        const isImg = this.isCompressibleImage(f, f.name);
 
                         if (f.size > 25 * 1024 * 1024) {
-                            this.uploadTugasForm.errorText = `File terlalu besar (${this.formatFileSize(f.size)}). Maksimal 25MB.`;
+                            this.uploadTugasForm.errorText = `File terlalu besar (${this.formatFileSize(f.size)}). Maksimal 25MB — untuk video/file besar gunakan tab "Link Drive/Canva" di atas.`;
                             return;
                         }
 
-                        let readyFile = f;
-                        if (isImg && f.size > 700 * 1024) {
-                            this.uploadTugasForm.isPreparing = true;
-                            this.uploadTugasForm.fileName = f.name;
-                            this.uploadTugasForm.statusText = 'Mengompres foto agar cepat terunggah...';
-                            const comp = await this.compressImageIfNeeded(f, hasCloudinary ? 2.5 * 1024 * 1024 : 1.4 * 1024 * 1024);
-                            readyFile = comp.file;
-                            if (comp.compressed) {
-                                this.uploadTugasForm.compressedInfo = `Otomatis diperkecil: ${this.formatFileSize(comp.originalSize)} → ${this.formatFileSize(comp.finalSize)}`;
-                            }
+                        this.uploadTugasForm.isPreparing = true;
+                        this.uploadTugasForm.fileName = f.name || 'file_tugas';
+                        const prepared = await this.prepareSafeBlob(f, hasCloudinary, (msg) => {
+                            this.uploadTugasForm.statusText = msg;
+                        });
+
+                        if (prepared.compressed) {
+                            this.uploadTugasForm.compressedInfo = `Otomatis diperkecil: ${this.formatFileSize(prepared.originalSize)} → ${this.formatFileSize(prepared.finalSize)}`;
                         }
 
-                        if (!hasCloudinary && readyFile.size > 4 * 1024 * 1024) {
-                            this.uploadTugasForm.errorText = `Ukuran file (${this.formatFileSize(readyFile.size)}) melebihi batas 4MB. Perkecil ukuran PDF/dokumen (misal via kompresor PDF) atau hubungi Guru/Admin.`;
+                        if (!hasCloudinary && prepared.finalSize > 12 * 1024 * 1024) {
+                            this.uploadTugasForm.errorText = `Ukuran file (${this.formatFileSize(prepared.finalSize)}) melebihi batas upload langsung 12MB. Perkecil ukuran file atau gunakan tab "Link Drive/Canva".`;
                             this.uploadTugasForm.fileName = '';
                             return;
                         }
 
-                        this.uploadTugasForm.fileObj = readyFile;
-                        this.uploadTugasForm.fileName = readyFile.name;
-                        this.uploadTugasForm.mimeType = readyFile.type || 'application/octet-stream';
-                        this.uploadTugasForm.fileSizeText = this.formatFileSize(readyFile.size);
-                        this.uploadTugasForm.fileData = 'ready';
+                        // Simpan Blob mentah di luar Alpine Proxy (100% kebal bug Proxy & Android URI expire)
+                        _rawUploadStore.tugas = prepared.blob;
+                        this.uploadTugasForm.fileName = prepared.name;
+                        this.uploadTugasForm.mimeType = prepared.mimeType;
+                        this.uploadTugasForm.fileSizeText = this.formatFileSize(prepared.finalSize);
+                        this.uploadTugasForm.hasReadyFile = true;
                     } catch (err) {
+                        this.uploadTugasForm.fileName = '';
                         this.uploadTugasForm.errorText = err.message || 'Gagal memproses file yang dipilih.';
                     } finally {
                         this.uploadTugasForm.isPreparing = false;
                         this.uploadTugasForm.statusText = '';
-                        e.target.value = '';
                     }
                 },
 
+                async handleTugasFileUpload(e) {
+                    const f = e.target.files && e.target.files[0];
+                    await this.selectTugasFileRaw(f);
+                    try { e.target.value = ''; } catch {}
+                },
+
+                async handleTugasDrop(e) {
+                    this.uploadTugasForm.isDragging = false;
+                    if (this.uploadTugasForm.isUploading || this.uploadTugasForm.isPreparing) return;
+                    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+                    if (f) await this.selectTugasFileRaw(f);
+                },
+
                 async processUploadTugas() {
-                    if (!this.uploadTugasForm.fileObj || this.uploadTugasForm.isUploading || this.uploadTugasForm.isPreparing) return;
-                    this.uploadTugasForm.isUploading = true;
-                    this.uploadTugasForm.errorText = '';
-                    this.uploadTugasForm.statusText = 'Memulai upload file...';
-                    try {
-                        const res = await this.uploadFileUniversal(
-                            this.uploadTugasForm.fileObj,
-                            null,
-                            this.uploadTugasForm.fileName,
-                            this.uploadTugasForm.mimeType,
-                            'Pengumpulan_Tugas_LMS',
-                            (msg) => { this.uploadTugasForm.statusText = msg; }
-                        );
-                        if (res && res.success) {
-                            this.uploadTugasForm.statusText = 'Menyimpan bukti pengumpulan...';
-                            const finalFileName = res.fileName || this.uploadTugasForm.fileName;
+                    if (this.uploadTugasForm.isUploading || this.uploadTugasForm.isPreparing) return;
+
+                    // Mode 2: Kirim Link Google Drive / Canva / OneDrive
+                    if (this.uploadTugasForm.uploadMode === 'link') {
+                        const rawLink = String(this.uploadTugasForm.externalLink || '').trim();
+                        if (!rawLink.startsWith('http://') && !rawLink.startsWith('https://')) {
+                            this.uploadTugasForm.errorText = 'Tautan harus diawali dengan https:// (contoh: https://drive.google.com/...)';
+                            return;
+                        }
+                        this.uploadTugasForm.isUploading = true;
+                        this.uploadTugasForm.errorText = '';
+                        this.uploadTugasForm.statusText = 'Menyimpan tautan tugas...';
+                        this.uploadTugasForm.progress = 60;
+                        try {
                             const submitRes = await apiClient.dbPost('submit_task', {
                                 tugasId: this.uploadTugasForm.tugasId,
-                                url: res.url,
-                                name: finalFileName
+                                url: rawLink,
+                                name: 'Tautan Tugas (Link)'
                             });
-
-                            // Update state lokal segera agar tidak gagal walau refresh latar melambat
+                            this.uploadTugasForm.progress = 100;
                             const tugasIdx = (this.data.tugas || []).findIndex(t => t.id === this.uploadTugasForm.tugasId);
                             if (tugasIdx > -1 && submitRes && submitRes.submission) {
                                 const target = this.data.tugas[tugasIdx];
-                                if (!target.pengumpulanMap || typeof target.pengumpulanMap !== 'object') {
-                                    target.pengumpulanMap = {};
-                                }
+                                if (!target.pengumpulanMap || typeof target.pengumpulanMap !== 'object') target.pengumpulanMap = {};
                                 target.pengumpulanMap[this.getMyId()] = submitRes.submission;
                             }
-
                             this.showUploadTugasModal = false;
-                            this.showInfoList('Berhasil', [`Jawaban "${finalFileName}" berhasil diunggah dan tersimpan.`]);
+                            this.showInfoList('Berhasil', ['Tautan jawaban tugas berhasil dikirim dan tersimpan!']);
                             this.reloadCollection('Tugas').catch(() => {});
+                        } catch (err) {
+                            this.uploadTugasForm.errorText = err?.message || 'Gagal menyimpan tautan tugas.';
+                        } finally {
+                            this.uploadTugasForm.isUploading = false;
+                            this.uploadTugasForm.statusText = '';
                         }
+                        return;
+                    }
+
+                    // Mode 1: Upload File / Foto langsung
+                    const rawBlob = _rawUploadStore.tugas;
+                    if (!rawBlob && !_rawUploadStore.tugasUploadedCache) {
+                        this.uploadTugasForm.errorText = 'Silakan pilih file atau ambil foto terlebih dahulu.';
+                        return;
+                    }
+                    this.uploadTugasForm.isUploading = true;
+                    this.uploadTugasForm.errorText = '';
+                    this.uploadTugasForm.progress = 5;
+                    this.uploadTugasForm.statusText = 'Memulai upload file...';
+                    try {
+                        let uploaded = _rawUploadStore.tugasUploadedCache;
+                        if (!uploaded) {
+                            const res = await this.uploadFileUniversal(
+                                rawBlob,
+                                null,
+                                this.uploadTugasForm.fileName,
+                                this.uploadTugasForm.mimeType,
+                                'Pengumpulan_Tugas_LMS',
+                                (msg) => { this.uploadTugasForm.statusText = msg; },
+                                (pct) => { this.uploadTugasForm.progress = Math.max(this.uploadTugasForm.progress, Math.min(92, pct)); }
+                            );
+                            if (!res || !res.success) throw new Error('Upload file tidak mengembalikan tautan.');
+                            uploaded = { url: res.url, fileName: res.fileName || this.uploadTugasForm.fileName };
+                            _rawUploadStore.tugasUploadedCache = uploaded;
+                        }
+
+                        this.uploadTugasForm.progress = 95;
+                        this.uploadTugasForm.statusText = 'Menyimpan bukti pengumpulan...';
+                        const submitRes = await apiClient.dbPost('submit_task', {
+                            tugasId: this.uploadTugasForm.tugasId,
+                            url: uploaded.url,
+                            name: uploaded.fileName
+                        });
+                        this.uploadTugasForm.progress = 100;
+
+                        const tugasIdx = (this.data.tugas || []).findIndex(t => t.id === this.uploadTugasForm.tugasId);
+                        if (tugasIdx > -1 && submitRes && submitRes.submission) {
+                            const target = this.data.tugas[tugasIdx];
+                            if (!target.pengumpulanMap || typeof target.pengumpulanMap !== 'object') {
+                                target.pengumpulanMap = {};
+                            }
+                            target.pengumpulanMap[this.getMyId()] = submitRes.submission;
+                        }
+
+                        _rawUploadStore.tugas = null;
+                        _rawUploadStore.tugasUploadedCache = null;
+                        this.showUploadTugasModal = false;
+                        this.showInfoList('Berhasil', [`Jawaban "${uploaded.fileName}" berhasil diunggah dan tersimpan.`]);
+                        this.reloadCollection('Tugas').catch(() => {});
                     } catch (err) {
                         if (err && err.status === 401) {
                             this.showUploadTugasModal = false;
                             this.handleApiError(err, 'Sesi Berakhir');
                         } else {
-                            this.uploadTugasForm.errorText = err?.message || 'Gagal mengunggah file. Periksa koneksi internet lalu coba lagi.';
+                            this.uploadTugasForm.errorText = err?.message || 'Gagal mengunggah file. Periksa koneksi internet lalu tekan Upload lagi.';
                         }
                     } finally {
                         this.uploadTugasForm.isUploading = false;
@@ -2538,27 +2779,36 @@
                     }
                 },
                 scrollToBottom() { setTimeout(() => { let box = document.getElementById('chatContainer'); if (box) box.scrollTop = box.scrollHeight; }, 100); },
-                handleChatFileUpload(e) {
+                async handleChatFileUpload(e) {
                     const f = e.target.files[0]; if (!f) return;
                     const hasCloudinary = Boolean(this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset);
-                    const isImg = this.isCompressibleImage(f);
-                    const maxMB = (hasCloudinary || isImg) ? 15 : 4;
+                    const isImg = this.isCompressibleImage(f, f.name);
+                    const maxMB = (hasCloudinary || isImg) ? 15 : 12;
                     if (f.size === 0) { this.showInfoList('File Kosong', ['File tidak valid (0 KB).']); e.target.value = ''; return; }
                     if (f.size > maxMB * 1024 * 1024) { this.showInfoList('File Terlalu Besar', [`Maksimal ukuran file Chat saat ini adalah ${maxMB}MB.`]); e.target.value = ''; return; }
-                    this.chatUpload.fileObj = f;
-                    this.chatUpload.fileName = f.name;
-                    this.chatUpload.mimeType = f.type || 'application/octet-stream';
-                    e.target.value = '';
-                    this.processChatUpload();
+                    try {
+                        const prepared = await this.prepareSafeBlob(f, hasCloudinary);
+                        _rawUploadStore.chat = prepared.blob;
+                        this.chatUpload.fileName = prepared.name;
+                        this.chatUpload.mimeType = prepared.mimeType;
+                        e.target.value = '';
+                        await this.processChatUpload();
+                    } catch (err) {
+                        e.target.value = '';
+                        this.handleApiError(err, 'Gagal Membaca File');
+                    }
                 },
                 async processChatUpload() {
+                    const rawBlob = _rawUploadStore.chat;
+                    if (!rawBlob) return;
                     this.chatUpload.isUploading = true;
                     try {
-                        const res = await this.uploadFileUniversal(this.chatUpload.fileObj, null, this.chatUpload.fileName, this.chatUpload.mimeType, 'Chat_LMS');
+                        const res = await this.uploadFileUniversal(rawBlob, null, this.chatUpload.fileName, this.chatUpload.mimeType, 'Chat_LMS');
                         if (res && res.success) await this.sendChatFile(res.url, res.fileName || this.chatUpload.fileName, this.chatUpload.mimeType);
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Upload');
                     } finally {
+                        _rawUploadStore.chat = null;
                         this.chatUpload = { fileObj: null, fileData: null, fileName: '', mimeType: '', isUploading: false };
                     }
                 },
@@ -2646,7 +2896,7 @@
                     <div x-show="loginLoading" class="animate-spin rounded-full h-5 w-5 border-b-2 border-white" style="display: none;"></div>
                 </button>
             </form>
-            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.3 • Mobile-Ready Cloud</p>
+            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.4 • Universal Upload Ready</p>
         </div>
     </div>
 
@@ -3585,7 +3835,7 @@
                                 <!-- Konfigurasi Penyimpanan File Besar (Cloudinary) -->
                                 <div class="p-5 bg-emerald-50/70 rounded-2xl border border-emerald-200">
                                     <h4 class="text-[11px] font-black text-emerald-800 uppercase tracking-widest mb-1">Penyimpanan File Besar (Cloudinary - Opsional)</h4>
-                                    <p class="text-[10px] text-emerald-700 font-medium mb-4 leading-relaxed">Jika dikosongkan, upload dokumen otomatis tersimpan di Firebase (maks. 4MB/file; foto HP otomatis dikompres agar selalu lolos). Isi konfigurasi Cloudinary gratis di bawah untuk mendukung upload dokumen besar hingga 25MB.</p>
+                                    <p class="text-[10px] text-emerald-700 font-medium mb-4 leading-relaxed">Jika dikosongkan, upload dokumen otomatis tersimpan bertahap (chunked) di Firebase hingga 12MB/file dan foto HP/iPad otomatis dikompres. Isi konfigurasi Cloudinary gratis di bawah untuk mendukung upload langsung hingga 25MB.</p>
                                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                         <div><label class="block text-[9px] font-black text-emerald-700 mb-1 uppercase">Cloud Name</label><input type="text" x-model="data.settings.cloudinaryCloudName" placeholder="contoh: dxyz12345" class="w-full px-4 py-2.5 text-xs border border-emerald-200 rounded-xl outline-none bg-white font-bold"></div>
                                         <div><label class="block text-[9px] font-black text-emerald-700 mb-1 uppercase">Unsigned Upload Preset</label><input type="text" x-model="data.settings.cloudinaryUploadPreset" placeholder="contoh: lms_unsigned" class="w-full px-4 py-2.5 text-xs border border-emerald-200 rounded-xl outline-none bg-white font-bold"></div>
@@ -3859,39 +4109,90 @@
         </div>
     </div>
 
-    <!-- Modal Upload Jawaban Tugas -->
+    <!-- Modal Upload Jawaban Tugas (Universal: HP, iPad, Tablet, Laptop, PC) -->
     <div x-show="showUploadTugasModal" class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-sm m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
-            <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-1">Upload Jawaban Tugas</h3>
-            <p x-show="uploadTugasForm.tugasJudul" class="text-[11px] font-bold text-[#1e3a8a] mb-5 truncate" x-text="uploadTugasForm.tugasJudul"></p>
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-md m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
+            <div class="flex items-start justify-between gap-2 mb-1">
+                <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Kumpulkan Jawaban Tugas</h3>
+                <button type="button" :disabled="uploadTugasForm.isUploading" @click="showUploadTugasModal = false" class="text-slate-400 hover:text-red-500 disabled:opacity-40"><i class="ph-bold ph-x text-lg"></i></button>
+            </div>
+            <p x-show="uploadTugasForm.tugasJudul" class="text-[11px] font-bold text-[#1e3a8a] mb-4 truncate" x-text="uploadTugasForm.tugasJudul"></p>
+
+            <!-- Tab Mode: File/Foto vs Link Drive -->
+            <div class="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl mb-4">
+                <button type="button" :disabled="uploadTugasForm.isUploading" @click="uploadTugasForm.uploadMode = 'file'; uploadTugasForm.errorText = ''" :class="uploadTugasForm.uploadMode === 'file' ? 'bg-white text-[#1e3a8a] shadow-sm' : 'text-slate-500'" class="py-2 rounded-lg text-[10px] font-black uppercase tracking-wide transition-all">
+                    <i class="ph-bold ph-upload-simple mr-1"></i> Upload File / Foto
+                </button>
+                <button type="button" :disabled="uploadTugasForm.isUploading" @click="uploadTugasForm.uploadMode = 'link'; uploadTugasForm.errorText = ''" :class="uploadTugasForm.uploadMode === 'link' ? 'bg-white text-[#1e3a8a] shadow-sm' : 'text-slate-500'" class="py-2 rounded-lg text-[10px] font-black uppercase tracking-wide transition-all">
+                    <i class="ph-bold ph-link mr-1"></i> Link Drive / Canva
+                </button>
+            </div>
+
             <form @submit.prevent="processUploadTugas()" class="space-y-4">
-                <div>
-                    <label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">File Tugas (Foto / PDF / Word / PPT / ZIP)</label>
-                    <div class="border-2 border-dashed border-emerald-200 rounded-2xl p-7 flex flex-col items-center justify-center text-center hover:bg-emerald-50/50 cursor-pointer relative transition-colors">
-                        <input id="inputUploadTugasFile" type="file" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar,.txt" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" @change="handleTugasFileUpload($event)">
-                        <i x-show="!uploadTugasForm.isPreparing" class="ph-fill ph-file-arrow-up text-5xl text-[#10b981] mb-2"></i>
+                <!-- Mode 1: Upload File / Foto -->
+                <div x-show="uploadTugasForm.uploadMode === 'file'" class="space-y-3">
+                    <input id="inputUploadTugasFile" type="file" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" class="hidden" @change="handleTugasFileUpload($event)">
+                    <input id="inputUploadTugasCam" type="file" accept="image/*" capture="environment" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" class="hidden" @change="handleTugasFileUpload($event)">
+
+                    <div @dragover.prevent="uploadTugasForm.isDragging = true"
+                         @dragleave.prevent="uploadTugasForm.isDragging = false"
+                         @drop.prevent="handleTugasDrop($event)"
+                         @click="!uploadTugasForm.isUploading && !uploadTugasForm.isPreparing && document.getElementById('inputUploadTugasFile').click()"
+                         :class="uploadTugasForm.isDragging ? 'border-[#1e3a8a] bg-blue-50/70' : (uploadTugasForm.hasReadyFile ? 'border-emerald-400 bg-emerald-50/30' : 'border-emerald-200 hover:bg-emerald-50/40')"
+                         class="border-2 border-dashed rounded-2xl p-6 flex flex-col items-center justify-center text-center cursor-pointer transition-colors">
+                        <i x-show="!uploadTugasForm.isPreparing && !uploadTugasForm.hasReadyFile" class="ph-fill ph-file-arrow-up text-5xl text-[#10b981] mb-2"></i>
+                        <i x-show="!uploadTugasForm.isPreparing && uploadTugasForm.hasReadyFile" class="ph-fill ph-check-circle text-5xl text-[#10b981] mb-2" style="display:none"></i>
                         <div x-show="uploadTugasForm.isPreparing" class="animate-spin rounded-full h-9 w-9 border-b-2 border-[#10b981] mb-3" style="display:none"></div>
-                        <p class="text-xs font-black text-slate-700 truncate w-full px-2" x-text="uploadTugasForm.fileName || 'Tap / Klik untuk Pilih File'"></p>
-                        <p x-show="uploadTugasForm.fileSizeText" class="text-[10px] font-bold text-slate-400 mt-1" x-text="'Ukuran siap kirim: ' + uploadTugasForm.fileSizeText"></p>
-                        <p x-show="!uploadTugasForm.fileName" class="text-[10px] text-slate-400 mt-1">Foto besar dari kamera HP otomatis dikompres</p>
+                        <p class="text-xs font-black text-slate-700 break-all px-2" x-text="uploadTugasForm.fileName || 'Pilih atau Tarik (Drag & Drop) File ke Sini'"></p>
+                        <p x-show="uploadTugasForm.fileSizeText" class="text-[10px] font-bold text-emerald-700 mt-1" x-text="'Siap kirim • ' + uploadTugasForm.fileSizeText"></p>
+                        <p x-show="!uploadTugasForm.fileName" class="text-[10px] text-slate-400 mt-1 leading-relaxed">Foto, PDF, Word, Excel, PPT, ZIP (foto kamera HP/iPad otomatis dikompres)</p>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <button type="button" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" @click="document.getElementById('inputUploadTugasFile').click()" class="py-2.5 px-3 bg-blue-50 hover:bg-blue-100 text-[#1e3a8a] rounded-xl text-[11px] font-black flex items-center justify-center disabled:opacity-50">
+                            <i class="ph-bold ph-folder-open mr-1.5 text-base"></i> Pilih File / Galeri
+                        </button>
+                        <button type="button" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" @click="document.getElementById('inputUploadTugasCam').click()" class="py-2.5 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl text-[11px] font-black flex items-center justify-center disabled:opacity-50">
+                            <i class="ph-bold ph-camera mr-1.5 text-base"></i> Foto Kamera
+                        </button>
                     </div>
                 </div>
+
+                <!-- Mode 2: Kirim Link Google Drive / Canva (untuk file/video sangat besar) -->
+                <div x-show="uploadTugasForm.uploadMode === 'link'" class="space-y-2" style="display:none">
+                    <label class="block text-[10px] font-black text-slate-500 uppercase">Tautan Google Drive / Canva / OneDrive</label>
+                    <input type="url" x-model="uploadTugasForm.externalLink" placeholder="https://drive.google.com/file/d/..." class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold focus:border-[#1e3a8a]">
+                    <p class="text-[10px] text-slate-400 leading-relaxed">Cocok untuk tugas video atau file &gt;12MB. Pastikan akses link diatur ke <b>"Siapa saja yang memiliki link dapat melihat"</b>.</p>
+                </div>
+
                 <div x-show="uploadTugasForm.compressedInfo" class="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[10px] font-bold text-emerald-700 flex items-center" style="display:none">
                     <i class="ph-bold ph-sparkle mr-1.5 text-sm shrink-0"></i>
                     <span x-text="uploadTugasForm.compressedInfo"></span>
                 </div>
-                <div x-show="uploadTugasForm.statusText" class="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-[10px] font-bold text-[#1e3a8a] flex items-center" style="display:none">
-                    <div class="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-[#1e3a8a] mr-2 shrink-0"></div>
-                    <span x-text="uploadTugasForm.statusText"></span>
+
+                <!-- Progress Bar Real-time -->
+                <div x-show="uploadTugasForm.isUploading || uploadTugasForm.statusText" class="p-3 bg-blue-50 border border-blue-200 rounded-xl space-y-2" style="display:none">
+                    <div class="flex items-center justify-between text-[10px] font-bold text-[#1e3a8a]">
+                        <div class="flex items-center min-w-0">
+                            <div class="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-[#1e3a8a] mr-2 shrink-0"></div>
+                            <span class="truncate" x-text="uploadTugasForm.statusText || 'Mengunggah...'"></span>
+                        </div>
+                        <span x-show="uploadTugasForm.progress > 0" class="ml-2 font-black shrink-0" x-text="uploadTugasForm.progress + '%'"></span>
+                    </div>
+                    <div x-show="uploadTugasForm.isUploading" class="w-full h-2 bg-blue-100 rounded-full overflow-hidden">
+                        <div class="h-full bg-[#1e3a8a] rounded-full transition-all duration-300" :style="'width:' + (uploadTugasForm.progress || 5) + '%'"></div>
+                    </div>
                 </div>
+
                 <div x-show="uploadTugasForm.errorText" class="p-3 bg-red-50 border border-red-200 rounded-xl text-[11px] font-bold text-red-600 flex items-start" style="display:none">
                     <i class="ph-fill ph-warning-circle text-base mr-2 shrink-0 mt-0.5"></i>
                     <span x-text="uploadTugasForm.errorText"></span>
                 </div>
+
                 <div class="flex space-x-3 pt-1">
                     <button type="button" :disabled="uploadTugasForm.isUploading" @click="showUploadTugasModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase tracking-wider disabled:opacity-50">Batal</button>
-                    <button type="submit" :disabled="!uploadTugasForm.fileObj || uploadTugasForm.isPreparing || uploadTugasForm.isUploading" class="flex-1 bg-[#1e3a8a] hover:bg-[#1e40af] text-white font-black py-3 rounded-xl text-[11px] uppercase tracking-wider disabled:opacity-50 flex justify-center items-center">
-                        <span x-show="!uploadTugasForm.isUploading">Upload File</span>
+                    <button type="submit" :disabled="uploadTugasForm.isPreparing || uploadTugasForm.isUploading || (uploadTugasForm.uploadMode === 'file' ? !uploadTugasForm.hasReadyFile : !uploadTugasForm.externalLink.trim())" class="flex-1 bg-[#1e3a8a] hover:bg-[#1e40af] text-white font-black py-3 rounded-xl text-[11px] uppercase tracking-wider disabled:opacity-50 flex justify-center items-center">
+                        <span x-show="!uploadTugasForm.isUploading" x-text="uploadTugasForm.uploadMode === 'link' ? 'Kirim Link' : 'Upload File'"></span>
                         <div x-show="uploadTugasForm.isUploading" class="animate-spin rounded-full h-4 w-4 border-b-2 border-white" style="display:none"></div>
                     </button>
                 </div>
@@ -4121,5 +4422,51 @@
             <div class="pt-4 flex space-x-3 border-t border-slate-100 shrink-0"><button type="button" @click="showBerkasModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase">Tutup</button><button type="submit" form="berkasFormId" class="flex-1 py-3 bg-[#1e3a8a] text-white rounded-xl text-[11px] font-black uppercase">Simpan Kelengkapan</button></div>
         </div>
     </div>
+
+    <!-- Modal Preview & Unduh File In-App (Anti Popup Blocker iPhone / iPad Safari / Android) -->
+    <template x-if="showFilePreviewModal">
+    <div class="fixed inset-0 z-[130] flex items-center justify-center bg-slate-900/75 backdrop-blur-sm p-3 sm:p-6">
+        <div class="bg-white rounded-3xl shadow-2xl w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden border border-slate-100">
+            <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0 bg-slate-50/70">
+                <div class="flex items-center min-w-0">
+                    <i class="ph-fill text-xl text-[#1e3a8a] mr-2.5 shrink-0" :class="filePreview.isImage ? 'ph-image' : (filePreview.isPdf ? 'ph-file-pdf' : 'ph-file-text')"></i>
+                    <h3 class="text-xs font-black text-slate-800 truncate" x-text="filePreview.name"></h3>
+                </div>
+                <button type="button" @click="closeFilePreview()" class="p-1.5 text-slate-400 hover:text-red-500 rounded-lg shrink-0"><i class="ph-bold ph-x text-xl"></i></button>
+            </div>
+            <div class="flex-1 overflow-auto p-4 bg-slate-100/70 flex items-center justify-center min-h-[200px]">
+                <template x-if="filePreview.isImage">
+                    <img :src="filePreview.blobUrl" :alt="filePreview.name" class="max-w-full max-h-[60dvh] rounded-xl shadow-md object-contain bg-white">
+                </template>
+                <template x-if="filePreview.isPdf">
+                    <div class="w-full flex flex-col items-center">
+                        <iframe :src="filePreview.blobUrl" class="hidden sm:block w-full h-[60dvh] rounded-xl border border-slate-200 bg-white"></iframe>
+                        <div class="sm:hidden text-center py-6 px-4">
+                            <i class="ph-fill ph-file-pdf text-6xl text-red-500 mb-3 block"></i>
+                            <p class="text-xs font-bold text-slate-700 mb-1" x-text="filePreview.name"></p>
+                            <p class="text-[11px] text-slate-500">Tekan tombol <b>Buka / Unduh</b> di bawah untuk melihat dokumen PDF.</p>
+                        </div>
+                    </div>
+                </template>
+                <template x-if="!filePreview.isImage && !filePreview.isPdf">
+                    <div class="text-center py-8 px-4">
+                        <i class="ph-fill ph-file-arrow-down text-6xl text-[#1e3a8a] mb-3 block"></i>
+                        <p class="text-sm font-black text-slate-800 mb-1 break-all" x-text="filePreview.name"></p>
+                        <p class="text-[11px] text-slate-500">Tekan tombol <b>Unduh File</b> di bawah untuk membuka dokumen di perangkat Anda.</p>
+                    </div>
+                </template>
+            </div>
+            <div class="p-4 border-t border-slate-100 bg-white flex flex-wrap gap-2 justify-end shrink-0">
+                <a :href="filePreview.blobUrl" target="_blank" rel="noopener" x-show="filePreview.isImage || filePreview.isPdf" class="flex-1 sm:flex-none px-4 py-2.5 bg-blue-50 text-[#1e3a8a] hover:bg-blue-100 rounded-xl text-[11px] font-black uppercase text-center">
+                    <i class="ph-bold ph-arrow-square-out mr-1"></i> Tab Baru
+                </a>
+                <a :href="filePreview.blobUrl" :download="filePreview.name" class="flex-1 sm:flex-none px-5 py-2.5 bg-[#10b981] hover:bg-emerald-600 text-white rounded-xl text-[11px] font-black uppercase text-center shadow-sm">
+                    <i class="ph-bold ph-download-simple mr-1"></i> Unduh File
+                </a>
+                <button type="button" @click="closeFilePreview()" class="px-4 py-2.5 bg-slate-100 text-slate-600 rounded-xl text-[11px] font-black uppercase">Tutup</button>
+            </div>
+        </div>
+    </div>
+    </template>
 </body>
 </html>
