@@ -2,24 +2,47 @@
 <html lang="id">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta name="theme-color" content="#1e3a8a">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="LMS Terpadu">
     <title>Sistem Akademik Terpadu</title>
-    
+
+    <link rel="preconnect" href="https://aplikasi-1-8a145-default-rtdb.asia-southeast1.firebasedatabase.app" crossorigin>
+    <link rel="preconnect" href="https://cdn.tailwindcss.com">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://unpkg.com">
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com">
+
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/@phosphor-icons/web"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+    <script src="https://unpkg.com/@phosphor-icons/web" defer></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" defer></script>
 
     <style>
-        body { font-family: 'Inter', sans-serif; font-size: 12px; background-color: #f8fafc; margin: 0; padding: 0; }
+        body { font-family: 'Inter', sans-serif; font-size: 12px; background-color: #f8fafc; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; overscroll-behavior-y: contain; }
         .custom-scrollbar::-webkit-scrollbar { width: 4px; height: 4px; }
         .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
         .transition-all { transition: all 0.2s ease-in-out; }
         [x-cloak] { display: none !important; }
         .logo-maintain { object-fit: contain; object-position: center; }
+        .h-app-screen { height: 100vh; height: 100dvh; }
+        .h-chat-panel { height: calc(100vh - 156px); height: calc(100dvh - 156px); }
+        .h-chat-active { height: calc(100vh - 88px); height: calc(100dvh - 88px); }
+        .pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
+        @media (min-width: 768px) {
+            .h-chat-panel, .h-chat-active { height: calc(100vh - 128px); }
+        }
+        @media (max-width: 767px) {
+            input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]), select, textarea {
+                font-size: 16px !important;
+            }
+        }
     </style>
 
     <script>
@@ -30,6 +53,25 @@
         const FB_URL = "https://aplikasi-1-8a145-default-rtdb.asia-southeast1.firebasedatabase.app";
         const FB_SECRET = "8Wxr1GKnN4LCvJnf87BgJtRmMI7cl0612iHWNXlF";
         const SESSION_STORAGE_KEY = "lms_atomica_session_v2";
+        const SETTINGS_CACHE_KEY = "lms_cache_settings_v2";
+        const BOOTSTRAP_CACHE_PREFIX = "lms_cache_boot_v2_";
+
+        // Lazy-load SheetJS (~850KB) hanya saat fitur Import/Export Excel benar-benar dipakai
+        let _xlsxLoadPromise = null;
+        function ensureXlsxLoaded() {
+            if (window.XLSX) return Promise.resolve(window.XLSX);
+            if (!_xlsxLoadPromise) {
+                _xlsxLoadPromise = new Promise((resolve, reject) => {
+                    const s = document.createElement('script');
+                    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+                    s.async = true;
+                    s.onload = () => resolve(window.XLSX);
+                    s.onerror = () => { _xlsxLoadPromise = null; reject(new Error('Gagal memuat pustaka Excel (XLSX). Periksa koneksi internet.')); };
+                    document.head.appendChild(s);
+                });
+            }
+            return _xlsxLoadPromise;
+        }
 
         const DEFAULT_MAPEL_LIST = [
             "Bahasa Indonesia", "Bahasa Inggris", "Bahasa Inggris Tingkat Lanjut",
@@ -213,6 +255,7 @@
 
         const apiClient = {
             currentUser: null,
+            _prefetchedUsersObj: null,
 
             async authGet() {
                 const saved = dbHelpers.getSavedSession();
@@ -276,6 +319,7 @@
                         status: user.status
                     };
                     this.currentUser = profile;
+                    this._prefetchedUsersObj = usersObj;
                     dbHelpers.saveSession(profile);
                     return { authenticated: true, user: profile };
                 }
@@ -313,15 +357,19 @@
                 if (!me || !me.id) throw Object.assign(new Error('Sesi tidak aktif.'), { status: 401 });
 
                 if (action === 'bootstrap') {
+                    const prefetchedUsers = this._prefetchedUsersObj;
+                    this._prefetchedUsersObj = null;
+                    const isSiswa = me.role === 'siswa';
+
                     const [dbPengguna, dbMateri, dbTugas, dbKelas, dbJadwal, dbInformasi, dbPesan, dbBerkasGuru, dbPengaturan] = await Promise.all([
-                        fbApi.get('Pengguna'),
+                        prefetchedUsers ? Promise.resolve(prefetchedUsers) : fbApi.get('Pengguna'),
                         fbApi.get('Materi'),
                         fbApi.get('Tugas'),
-                        fbApi.get('Kelas'),
+                        isSiswa ? Promise.resolve(null) : fbApi.get('Kelas'),
                         fbApi.get('Jadwal'),
                         fbApi.get('Informasi'),
                         fbApi.get('Pesan'),
-                        fbApi.get('BerkasGuru'),
+                        isSiswa ? Promise.resolve(null) : fbApi.get('BerkasGuru'),
                         fbApi.get('Pengaturan')
                     ]);
                     const toArray = (obj) => obj ? Object.values(obj).filter(Boolean) : [];
@@ -331,10 +379,10 @@
                     const kelas = toArray(dbKelas);
                     let jadwal = toArray(dbJadwal);
                     let informasi = toArray(dbInformasi).sort((a, b) => (Number(a.orderIndex) || 0) - (Number(b.orderIndex) || 0));
-                    const berkasGuru = me.role === 'siswa' ? [] : toArray(dbBerkasGuru);
+                    const berkasGuru = isSiswa ? [] : toArray(dbBerkasGuru);
                     const pesan = toArray(dbPesan).filter(p => String(p.pengirimId) === me.id || String(p.penerimaId) === me.id);
 
-                    if (me.role === 'siswa') {
+                    if (isSiswa) {
                         materi = materi.filter(m => dbHelpers.kelasMatch(m.kelasTarget, me.info));
                         tugas = tugas.filter(t => dbHelpers.kelasMatch(t.kelasTarget, me.info)).map(t => {
                             const g = dbHelpers.mergedGrades(t);
@@ -357,6 +405,31 @@
                         }));
                     }
                     return { users, materi, tugas, kelas, jadwal, informasi, pesan, berkasGuru, settings: dbPengaturan || {} };
+                }
+
+                if (action === 'collection') {
+                    const col = String(params.name || '');
+                    if (!dbHelpers.allowedCollections.has(col)) throw new Error('Koleksi tidak dikenal.');
+                    const raw = await fbApi.get(col);
+                    if (col === 'Pengaturan') return raw || {};
+                    const arr = raw ? Object.values(raw).filter(Boolean) : [];
+                    if (col === 'Pengguna') return arr.map(u => dbHelpers.sanitizeUser(u, me.role)).filter(Boolean);
+                    if (col === 'Informasi') return arr.sort((a, b) => (Number(a.orderIndex) || 0) - (Number(b.orderIndex) || 0));
+                    if (col === 'Pesan') return arr.filter(p => String(p.pengirimId) === me.id || String(p.penerimaId) === me.id);
+                    if (col === 'Tugas') {
+                        if (me.role === 'siswa') {
+                            return arr.filter(t => dbHelpers.kelasMatch(t.kelasTarget, me.info)).map(t => {
+                                const g = dbHelpers.mergedGrades(t);
+                                const s = dbHelpers.mergedSubs(t);
+                                return { ...t, nilai: null, pengumpulan: null, nilaiMap: g[me.id] !== undefined ? { [me.id]: g[me.id] } : {}, pengumpulanMap: s[me.id] ? { [me.id]: s[me.id] } : {} };
+                            });
+                        }
+                        return arr.map(t => ({ ...t, nilaiMap: dbHelpers.mergedGrades(t), pengumpulanMap: dbHelpers.mergedSubs(t) }));
+                    }
+                    if (me.role === 'siswa' && ['Materi', 'Jadwal'].includes(col)) {
+                        return arr.filter(x => dbHelpers.kelasMatch(x.kelasTarget, me.info));
+                    }
+                    return arr;
                 }
 
                 if (action === 'messages') {
@@ -635,31 +708,52 @@
                 async init() {
                     this.loginFieldsUnlocked = false;
                     this.loginForm = { username: '', password: '' };
+                    const todayIdx = new Date().getDay();
+                    const dayMap = { 1: 'Senin', 2: 'Selasa', 3: 'Rabu', 4: 'Kamis', 5: 'Jumat' };
+                    this.jadwalMobileDay = dayMap[todayIdx] || 'Semua';
 
-                    document.addEventListener('visibilitychange', () => {
-                        if (!document.hidden && this.isLoggedIn) {
-                            this.pollMessagesSilent();
-                        }
-                    });
-
+                    // 1. INSTANT PAINT: Muat pengaturan & sesi dari cache lokal (<5ms)
                     try {
-                        const [pubSettings, authRes] = await Promise.all([
-                            apiClient.dbGet('public_settings').catch(() => null),
-                            apiClient.authGet().catch(() => ({ authenticated: false }))
-                        ]);
+                        const cachedSettings = localStorage.getItem(SETTINGS_CACHE_KEY);
+                        if (cachedSettings) this.applySettingsObject(JSON.parse(cachedSettings));
+                    } catch {}
 
-                        if (pubSettings) {
-                            this.applySettingsObject(pubSettings);
-                        }
+                    const savedSession = dbHelpers.getSavedSession();
+                    let hydratedFromCache = false;
+                    if (savedSession && savedSession.id) {
+                        apiClient.currentUser = savedSession;
+                        this.applyAuthenticatedUser(savedSession);
+                        const savedTab = sessionStorage.getItem('lms_active_tab');
+                        if (savedTab && this.canAccessTab(savedTab)) this.activeTab = savedTab;
 
-                        if (authRes && authRes.authenticated && authRes.user) {
-                            this.applyAuthenticatedUser(authRes.user);
-                            const savedTab = sessionStorage.getItem('lms_active_tab');
-                            if (savedTab && this.canAccessTab(savedTab)) {
-                                this.activeTab = savedTab;
+                        try {
+                            const cachedBoot = localStorage.getItem(BOOTSTRAP_CACHE_PREFIX + savedSession.id);
+                            if (cachedBoot) {
+                                this.applyBootstrapPayload(JSON.parse(cachedBoot));
+                                hydratedFromCache = true;
                             }
-                            await this.loadData();
-                            this.startMessagePolling();
+                        } catch {}
+                        // Tampilkan UI langsung tanpa menunggu 9 request jaringan selesai!
+                        this.isAppReady = true;
+                    }
+
+                    // 2. Verifikasi sesi & sinkronisasi data terbaru di latar belakang
+                    try {
+                        if (savedSession && savedSession.id) {
+                            const authRes = await apiClient.authGet().catch(() => ({ authenticated: false }));
+                            if (authRes && authRes.authenticated && authRes.user) {
+                                this.applyAuthenticatedUser(authRes.user);
+                                await this.loadData({ silent: hydratedFromCache });
+                                this.initRealtimeChat();
+                            } else {
+                                this.forceLocalLogout();
+                            }
+                        } else {
+                            const pubSettings = await apiClient.dbGet('public_settings').catch(() => null);
+                            if (pubSettings) {
+                                this.applySettingsObject(pubSettings);
+                                try { localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(pubSettings)); } catch {}
+                            }
                         }
                     } catch (e) {
                         console.warn('Gagal inisialisasi awal:', e);
@@ -669,6 +763,7 @@
                 },
 
                 isAppReady: false,
+                isSyncingBg: false,
                 apiWarning: '',
                 activeTab: 'dashboard',
                 mobileMenuOpen: false,
@@ -690,20 +785,22 @@
                 showInfoModal: false, infoModalTitle: '', infoModalList: [],
                 isLoggedIn: false, userRole: '', userName: '', userInfo: '', userUsername: '',
                 loginForm: { username: '', password: '' }, loginError: '',
-                userId: '', activeChatUser: null, chatMessage: '', chatSearch: '',
+                userId: '', activeChatUser: null, chatMessage: '', chatSearch: '', chatContactLimit: 60,
                 chatUpload: { fileObj: null, fileData: null, fileName: '', mimeType: '', isUploading: false },
-                chatPollTimer: null,
+                chatEventSource: null, chatReconnectTimer: null,
 
-                // Search & Filter States
+                // Search, Filter, Pagination & Derived Cache States
                 userSearch: '', userFilterRole: 'Semua', userFilterKelas: 'Semua', userFilterStatus: 'Semua',
+                userPage: 1, userPageSize: 50,
                 materiSearch: '', materiFilterMapel: 'Semua', materiFilterKelas: 'Semua',
                 tugasSearch: '', tugasFilterMapel: 'Semua', tugasFilterKelas: 'Semua', tugasFilterStatus: 'Semua',
-                jadwalFilterKelas: 'Semua', jadwalFilterSearch: '', jadwalOnlyMine: false,
+                jadwalFilterKelas: 'Semua', jadwalFilterSearch: '', jadwalOnlyMine: false, jadwalMobileDay: 'Semua',
                 infoSearch: '', infoFilterKelas: 'Semua',
                 adminFilterMapelBerkas: 'Semua', berkasSearch: '', berkasFilterStatus: 'Semua',
                 newMapelInput: '',
                 showRestoreModal: false,
                 restoreForm: { fileName: '', data: null, summary: '', isRestoring: false },
+                _cache: { mapelList: [...DEFAULT_MAPEL_LIST], daftarKelas: [...DEFAULT_KELAS_LIST], waliKelasList: [], kelasCounts: {} },
 
                 data: {
                     stats: { siswaAktif: 0, guruAktif: 0, totalMateri: 0, tugasPending: 0, tugasMenunggu: 0 },
@@ -773,7 +870,6 @@
                     this.activeTab = tabId;
                     this.mobileMenuOpen = false;
                     try { sessionStorage.setItem('lms_active_tab', tabId); } catch {}
-                    if (tabId === 'chat') this.pollMessagesSilent();
                 },
 
                 canAccessTab(tabId) {
@@ -811,40 +907,87 @@
                     this.showInfoList(title, [err?.message || 'Terjadi kesalahan tidak dikenal.']);
                 },
 
-                // Master Data Dinamis (tanpa hardcode kaku)
-                getUniqueMapelForFilter() {
+                // Master Data Dinamis (Pre-computed O(1) Cache)
+                rebuildDerivedCaches() {
+                    const users = this.data.adminUsers || [];
+                    const kelas = this.data.adminKelas || [];
                     const configured = Array.isArray(this.data.settings.daftarMapel) && this.data.settings.daftarMapel.length
                         ? this.data.settings.daftarMapel
                         : DEFAULT_MAPEL_LIST;
-                    const set = new Set(configured.map(m => String(m).trim()).filter(Boolean));
-                    (this.data.jadwal || []).forEach(j => { if (j.mapel) set.add(String(j.mapel).trim()); });
-                    (this.data.materi || []).forEach(m => { if (m.mapel) set.add(String(m.mapel).trim()); });
-                    (this.data.tugas || []).forEach(t => { if (t.mapel) set.add(String(t.mapel).trim()); });
-                    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
+
+                    const mapelSet = new Set(configured.map(m => String(m).trim()).filter(Boolean));
+                    (this.data.jadwal || []).forEach(j => { if (j.mapel) mapelSet.add(String(j.mapel).trim()); });
+                    (this.data.materi || []).forEach(m => { if (m.mapel) mapelSet.add(String(m.mapel).trim()); });
+                    (this.data.tugas || []).forEach(t => { if (t.mapel) mapelSet.add(String(t.mapel).trim()); });
+
+                    const waliSet = new Set();
+                    const kelasSet = new Set();
+                    const kelasCounts = {};
+                    const studentsByKelas = {};
+                    const allStudents = [];
+
+                    for (let i = 0; i < kelas.length; i++) {
+                        const k = kelas[i];
+                        if (k.namaKelas) kelasSet.add(String(k.namaKelas).trim());
+                        if (k.waliKelas) waliSet.add(String(k.waliKelas).trim());
+                    }
+                    for (let i = 0; i < users.length; i++) {
+                        const u = users[i];
+                        const role = String(u.role || '').toLowerCase();
+                        if (role === 'guru' && u.nama) {
+                            waliSet.add(String(u.nama).trim());
+                        } else if (role === 'siswa') {
+                            allStudents.push(u);
+                            if (u.info) {
+                                const kRaw = String(u.info).trim();
+                                const kUp = kRaw.toUpperCase();
+                                kelasSet.add(kRaw);
+                                kelasCounts[kUp] = (kelasCounts[kUp] || 0) + 1;
+                                if (!studentsByKelas[kUp]) studentsByKelas[kUp] = [];
+                                studentsByKelas[kUp].push(u);
+                            }
+                        }
+                    }
+
+                    // Pre-compute progres tiap tugas sekali saja (O(1) di tabel!)
+                    if (this.userRole !== 'siswa') {
+                        const tasks = this.data.tugas || [];
+                        for (let i = 0; i < tasks.length; i++) {
+                            const t = tasks[i];
+                            const targets = this.parseKelasTargetArray(t.kelasTarget);
+                            let matchedStudents;
+                            if (targets.includes('SEMUA')) {
+                                matchedStudents = allStudents;
+                            } else {
+                                matchedStudents = [];
+                                for (let k = 0; k < targets.length; k++) {
+                                    const bucket = studentsByKelas[targets[k]];
+                                    if (bucket) matchedStudents.push(...bucket);
+                                }
+                            }
+                            const subs = this.getMergedSubmissions(t);
+                            const grades = this.getMergedGrades(t);
+                            let submitted = 0, graded = 0;
+                            for (let j = 0; j < matchedStudents.length; j++) {
+                                const sid = matchedStudents[j].id;
+                                if (subs[sid]) submitted++;
+                                if (grades[sid] !== undefined && grades[sid] !== '') graded++;
+                            }
+                            t._progress = { total: matchedStudents.length, submitted, graded };
+                        }
+                    }
+
+                    this._cache = {
+                        mapelList: Array.from(mapelSet).sort((a, b) => a.localeCompare(b, 'id')),
+                        waliKelasList: Array.from(waliSet).sort((a, b) => a.localeCompare(b, 'id')),
+                        daftarKelas: kelasSet.size ? Array.from(kelasSet).sort((a, b) => a.localeCompare(b, 'id', { numeric: true })) : [...DEFAULT_KELAS_LIST],
+                        kelasCounts
+                    };
                 },
 
-                getWaliKelasList() {
-                    const set = new Set();
-                    (this.data.adminUsers || []).forEach(u => {
-                        if (String(u.role).toLowerCase() === 'guru' && u.nama) set.add(String(u.nama).trim());
-                    });
-                    (this.data.adminKelas || []).forEach(k => {
-                        if (k.waliKelas) set.add(String(k.waliKelas).trim());
-                    });
-                    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
-                },
-
-                getDaftarKelas() {
-                    const set = new Set();
-                    (this.data.adminKelas || []).forEach(k => {
-                        if (k.namaKelas) set.add(String(k.namaKelas).trim());
-                    });
-                    (this.data.adminUsers || []).forEach(u => {
-                        if (String(u.role).toLowerCase() === 'siswa' && u.info) set.add(String(u.info).trim());
-                    });
-                    if (set.size === 0) return [...DEFAULT_KELAS_LIST];
-                    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
-                },
+                getUniqueMapelForFilter() { return this._cache.mapelList || DEFAULT_MAPEL_LIST; },
+                getWaliKelasList() { return this._cache.waliKelasList || []; },
+                getDaftarKelas() { return this._cache.daftarKelas || DEFAULT_KELAS_LIST; },
 
                 getKelasPresetSuggestions() {
                     const set = new Set([...DEFAULT_KELAS_LIST, ...this.getDaftarKelas()]);
@@ -899,7 +1042,7 @@
                 },
 
                 // =================================================================
-                // AUTH & POLLING CHAT AMAN
+                // AUTH & REALTIME CHAT SSE (0% POLLING WASTE)
                 // =================================================================
                 async login() {
                     this.loginLoading = true;
@@ -915,7 +1058,7 @@
                             this.activeTab = 'dashboard';
                             try { sessionStorage.setItem('lms_active_tab', 'dashboard'); } catch {}
                             await this.loadData();
-                            this.startMessagePolling();
+                            this.initRealtimeChat();
                         } else {
                             this.loginError = 'Username atau Password salah / Akun tidak aktif.';
                         }
@@ -926,44 +1069,130 @@
                     }
                 },
 
-                startMessagePolling() {
-                    this.stopMessagePolling();
-                    const tick = async () => {
-                        if (!this.isLoggedIn) return;
-                        if (!document.hidden) {
-                            await this.pollMessagesSilent();
-                        }
-                        const delay = this.activeTab === 'chat' ? 4000 : 15000;
-                        this.chatPollTimer = setTimeout(tick, delay);
-                    };
-                    this.chatPollTimer = setTimeout(tick, 4000);
-                },
+                initRealtimeChat() {
+                    this.stopRealtimeChat();
+                    if (!this.isLoggedIn || typeof EventSource === 'undefined') return;
+                    const myId = String(this.getMyId());
+                    if (!myId) return;
 
-                stopMessagePolling() {
-                    if (this.chatPollTimer) {
-                        clearTimeout(this.chatPollTimer);
-                        this.chatPollTimer = null;
-                    }
-                },
+                    const isMine = (msg) => msg && (String(msg.pengirimId) === myId || String(msg.penerimaId) === myId);
+                    const es = new EventSource(fbApi.url('Pesan'));
+                    this.chatEventSource = es;
 
-                async pollMessagesSilent() {
-                    if (!this.isLoggedIn) return;
-                    try {
-                        const prevLen = (this.data.pesan || []).length;
-                        const res = await apiClient.dbGet('messages');
-                        if (res && Array.isArray(res.pesan)) {
-                            this.data.pesan = res.pesan;
-                            if (this.activeTab === 'chat' && this.activeChatUser && res.pesan.length > prevLen) {
-                                this.markChatReadBackground(this.activeChatUser.id);
-                                this.scrollToBottom();
+                    es.addEventListener('put', (e) => {
+                        try {
+                            const payload = JSON.parse(e.data);
+                            if (payload.path === '/') {
+                                this.data.pesan = payload.data ? Object.values(payload.data).filter(isMine) : [];
+                            } else {
+                                const parts = payload.path.replace(/^\/+/, '').split('/');
+                                const key = parts[0];
+                                if (parts.length === 1) {
+                                    if (payload.data && isMine(payload.data)) {
+                                        const idx = this.data.pesan.findIndex(p => p.id === key);
+                                        if (idx > -1) this.data.pesan[idx] = payload.data;
+                                        else this.data.pesan.push(payload.data);
+                                        if (this.activeTab === 'chat' && this.activeChatUser && String(payload.data.pengirimId) === String(this.activeChatUser.id)) {
+                                            this.markChatReadBackground(this.activeChatUser.id);
+                                        }
+                                    } else {
+                                        this.data.pesan = this.data.pesan.filter(p => p.id !== key);
+                                    }
+                                } else if (parts.length === 2) {
+                                    const idx = this.data.pesan.findIndex(p => p.id === key);
+                                    if (idx > -1) this.data.pesan[idx][parts[1]] = payload.data;
+                                }
                             }
+                            if (this.activeTab === 'chat' && this.activeChatUser) this.scrollToBottom();
+                        } catch {}
+                    });
+
+                    es.addEventListener('patch', (e) => {
+                        try {
+                            const payload = JSON.parse(e.data);
+                            if (!payload || !payload.data) return;
+                            if (payload.path === '/') {
+                                Object.entries(payload.data).forEach(([k, v]) => {
+                                    const parts = k.split('/');
+                                    const key = parts[0];
+                                    if (parts.length === 1) {
+                                        if (v === null) {
+                                            this.data.pesan = this.data.pesan.filter(p => p.id !== key);
+                                        } else if (isMine(v)) {
+                                            const idx = this.data.pesan.findIndex(p => p.id === key);
+                                            if (idx > -1) this.data.pesan[idx] = { ...this.data.pesan[idx], ...v };
+                                            else this.data.pesan.push(v);
+                                        }
+                                    } else if (parts.length === 2) {
+                                        const idx = this.data.pesan.findIndex(p => p.id === key);
+                                        if (idx > -1) this.data.pesan[idx][parts[1]] = v;
+                                    }
+                                });
+                            } else {
+                                const key = payload.path.replace(/^\/+/, '').split('/')[0];
+                                const idx = this.data.pesan.findIndex(p => p.id === key);
+                                if (idx > -1) this.data.pesan[idx] = { ...this.data.pesan[idx], ...payload.data };
+                            }
+                        } catch {}
+                    });
+
+                    es.onerror = () => {
+                        this.stopRealtimeChat();
+                        if (this.isLoggedIn) {
+                            this.chatReconnectTimer = setTimeout(() => this.initRealtimeChat(), 6000);
                         }
-                    } catch (e) {
-                        if (e && e.status === 401) {
-                            this.forceLocalLogout();
-                            this.loginError = 'Sesi Anda telah berakhir. Silakan masuk kembali.';
-                        }
+                    };
+                },
+
+                stopRealtimeChat() {
+                    if (this.chatEventSource) {
+                        this.chatEventSource.close();
+                        this.chatEventSource = null;
                     }
+                    if (this.chatReconnectTimer) {
+                        clearTimeout(this.chatReconnectTimer);
+                        this.chatReconnectTimer = null;
+                    }
+                },
+
+                applyBootstrapPayload(res) {
+                    const users = res.users || [];
+                    const materi = res.materi || [];
+                    const tugas = res.tugas || [];
+                    const kelas = res.kelas || [];
+                    const jadwal = res.jadwal || [];
+                    const informasi = res.informasi || [];
+                    const pesan = res.pesan || [];
+                    const berkasGuru = res.berkasGuru || [];
+
+                    if (res.settings) this.applySettingsObject(res.settings);
+
+                    this.data = {
+                        ...this.data,
+                        stats: {
+                            siswaAktif: users.filter(u => String(u.role).toLowerCase() === 'siswa' && String(u.status).toLowerCase() === 'aktif').length,
+                            guruAktif: users.filter(u => String(u.role).toLowerCase() === 'guru' && String(u.status).toLowerCase() === 'aktif').length,
+                            totalMateri: materi.length,
+                            tugasPending: tugas.filter(t => t.status !== 'Selesai').length,
+                            tugasMenunggu: tugas.filter(t => t.status === 'Menunggu').length
+                        },
+                        materi, tugas, jadwal, informasi,
+                        adminUsers: users, adminKelas: kelas, adminSubmissions: tugas,
+                        pesan, berkasGuru
+                    };
+                    this.applyAdminFilters();
+                    this.rebuildDerivedCaches();
+                },
+
+                saveBootstrapCache(res) {
+                    try {
+                        if (res.settings) localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(res.settings));
+                        const slim = { ...res, pesan: (res.pesan || []).slice(-120) };
+                        const serialized = JSON.stringify(slim);
+                        if (serialized.length < 1800000) {
+                            localStorage.setItem(BOOTSTRAP_CACHE_PREFIX + this.getMyId(), serialized);
+                        }
+                    } catch {}
                 },
 
                 applyAdminFilters() {
@@ -986,39 +1215,56 @@
                     return String(item.guru || item.siswa || '').trim().toLowerCase() === myName || String(item.penulis || '').trim().toLowerCase() === myName;
                 },
 
-                async loadData() {
-                    this.isLoading = true;
+                async loadData(opts = {}) {
+                    const silent = Boolean(opts && opts.silent);
+                    if (silent) this.isSyncingBg = true;
+                    else this.isLoading = true;
                     try {
                         const res = await apiClient.dbGet('bootstrap');
-                        const users = res.users || [];
-                        const materi = res.materi || [];
-                        const tugas = res.tugas || [];
-                        const kelas = res.kelas || [];
-                        const jadwal = res.jadwal || [];
-                        const informasi = res.informasi || [];
-                        const pesan = res.pesan || [];
-                        const berkasGuru = res.berkasGuru || [];
-
-                        if (res.settings) this.applySettingsObject(res.settings);
-
-                        this.data = {
-                            ...this.data,
-                            stats: {
-                                siswaAktif: users.filter(u => String(u.role).toLowerCase() === 'siswa' && String(u.status).toLowerCase() === 'aktif').length,
-                                guruAktif: users.filter(u => String(u.role).toLowerCase() === 'guru' && String(u.status).toLowerCase() === 'aktif').length,
-                                totalMateri: materi.length,
-                                tugasPending: tugas.filter(t => t.status !== 'Selesai').length,
-                                tugasMenunggu: tugas.filter(t => t.status === 'Menunggu').length
-                            },
-                            materi, tugas, jadwal, informasi,
-                            adminUsers: users, adminKelas: kelas, adminSubmissions: tugas,
-                            pesan, berkasGuru
-                        };
-                        this.applyAdminFilters();
+                        this.applyBootstrapPayload(res);
+                        this.saveBootstrapCache(res);
                     } catch (err) {
-                        this.handleApiError(err, 'Sinkronisasi Gagal');
+                        if (!silent) this.handleApiError(err, 'Sinkronisasi Gagal');
                     } finally {
-                        this.isLoading = false;
+                        if (silent) this.isSyncingBg = false;
+                        else this.isLoading = false;
+                    }
+                },
+
+                // Muat ulang HANYA 1 koleksi yang berubah (5x-10x lebih cepat dari loadData penuh!)
+                async reloadCollection(collection) {
+                    try {
+                        const res = await apiClient.dbGet('collection', { name: collection });
+                        if (collection === 'Pengguna') {
+                            this.data.adminUsers = res;
+                            this.data.stats.siswaAktif = res.filter(u => String(u.role).toLowerCase() === 'siswa' && String(u.status).toLowerCase() === 'aktif').length;
+                            this.data.stats.guruAktif = res.filter(u => String(u.role).toLowerCase() === 'guru' && String(u.status).toLowerCase() === 'aktif').length;
+                        } else if (collection === 'Materi') {
+                            this.data.materi = res;
+                            this.data.stats.totalMateri = res.length;
+                        } else if (collection === 'Tugas') {
+                            this.data.tugas = res;
+                            this.data.adminSubmissions = res;
+                            this.data.stats.tugasPending = res.filter(t => t.status !== 'Selesai').length;
+                            this.data.stats.tugasMenunggu = res.filter(t => t.status === 'Menunggu').length;
+                        } else if (collection === 'Kelas') {
+                            this.data.adminKelas = res;
+                        } else if (collection === 'Jadwal') {
+                            this.data.jadwal = res;
+                        } else if (collection === 'Informasi') {
+                            this.data.informasi = res;
+                        } else if (collection === 'BerkasGuru') {
+                            this.data.berkasGuru = res;
+                        } else if (collection === 'Pesan') {
+                            this.data.pesan = res;
+                        } else if (collection === 'Pengaturan') {
+                            this.applySettingsObject(res);
+                            try { localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(res)); } catch {}
+                        }
+                        this.applyAdminFilters();
+                        this.rebuildDerivedCaches();
+                    } catch {
+                        await this.loadData({ silent: true });
                     }
                 },
 
@@ -1028,11 +1274,12 @@
                         const cleanObj = { ...obj };
                         delete cleanObj.isEdit;
                         delete cleanObj.isManual;
+                        delete cleanObj._progress;
                         if (collection === 'Informasi' && cleanObj.isi) {
                             cleanObj.isi = this.sanitizeHtml(cleanObj.isi);
                         }
                         await apiClient.dbPost('save_record', { collection, record: cleanObj });
-                        await this.loadData();
+                        await this.reloadCollection(collection);
                         if (cb) cb();
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Menyimpan');
@@ -1045,7 +1292,7 @@
                     this.isLoading = true;
                     try {
                         await apiClient.dbPost('save_settings', { settings: this.data.settings });
-                        await this.loadData();
+                        await this.reloadCollection('Pengaturan');
                         this.showInfoList('Berhasil', ['Konfigurasi Sistem Berhasil Disimpan!']);
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Menyimpan');
@@ -1372,7 +1619,7 @@
                     this.isLoading = true;
                     try {
                         const res = await apiClient.dbDelete('delete_kelas', { id: kelasId, namaKelas });
-                        await this.loadData();
+                        await Promise.all([this.reloadCollection('Kelas'), this.reloadCollection('Pengguna')]);
                         this.showInfoList('Sukses', [`Kelas ${namaKelas} beserta ${res.deletedStudents || 0} data siswanya berhasil dihapus.`]);
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Menghapus');
@@ -1384,7 +1631,11 @@
                     this.isLoading = true;
                     try {
                         await apiClient.dbDelete('delete_record', { collection: sheet, id });
-                        await this.loadData();
+                        if (sheet === 'Pesan') {
+                            this.data.pesan = (this.data.pesan || []).filter(p => p.id !== id);
+                        } else {
+                            await this.reloadCollection(sheet);
+                        }
                         if (cb) cb();
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Menghapus');
@@ -1444,16 +1695,17 @@
                     }
                 },
                 async saveInfoOrder() {
-                    this.isLoading = true;
+                    this.isSyncingBg = true;
                     try {
+                        this.applyAdminFilters();
                         await apiClient.dbPost('reorder_info', {
                             items: (this.data.informasi || []).map(rec => ({ id: rec.id }))
                         });
-                        await this.loadData();
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Mengurutkan');
+                        await this.reloadCollection('Informasi');
                     } finally {
-                        this.isLoading = false;
+                        this.isSyncingBg = false;
                     }
                 },
 
@@ -1510,6 +1762,19 @@
                         }
                         return true;
                     });
+                },
+
+                getUserTotalPages() {
+                    const total = this.getFilteredUsers().length;
+                    return Math.max(1, Math.ceil(total / this.userPageSize));
+                },
+
+                getPaginatedUsers() {
+                    const all = this.getFilteredUsers();
+                    const maxPage = Math.max(1, Math.ceil(all.length / this.userPageSize));
+                    if (this.userPage > maxPage) this.userPage = maxPage;
+                    const start = (this.userPage - 1) * this.userPageSize;
+                    return all.slice(start, start + this.userPageSize);
                 },
 
                 getFilteredMateri(isAdminView = false) {
@@ -1665,7 +1930,11 @@
                 },
 
                 openDetailMateri(materi) { this.selectedMateri = materi; this.showDetailMateriModal = true; },
-                getJumlahSiswaKelas(namaKelas) { if (!namaKelas || !this.data.adminUsers) return 0; return this.data.adminUsers.filter(u => String(u.role).toLowerCase() === 'siswa' && String(u.info).trim().toLowerCase() === String(namaKelas).trim().toLowerCase()).length; },
+                getJumlahSiswaKelas(namaKelas) {
+                    if (!namaKelas) return 0;
+                    const key = String(namaKelas).trim().toUpperCase();
+                    return (this._cache && this._cache.kelasCounts && this._cache.kelasCounts[key]) || 0;
+                },
 
                 // =================================================================
                 // PENILAIAN & PENGUMPULAN ATOMIC (ANTI RACE-CONDITION)
@@ -1700,6 +1969,8 @@
                 },
 
                 getTaskProgressSummary(tugas) {
+                    if (!tugas) return { total: 0, submitted: 0, graded: 0 };
+                    if (tugas._progress) return tugas._progress;
                     const students = this.getStudentsForTask(tugas);
                     const subs = this.getMergedSubmissions(tugas);
                     const grades = this.getMergedGrades(tugas);
@@ -1753,11 +2024,18 @@
                     if (!this.activeTaskForGrading) return;
                     this.isLoading = true;
                     try {
-                        await apiClient.dbPost('save_grades', {
+                        const res = await apiClient.dbPost('save_grades', {
                             tugasId: this.activeTaskForGrading.id,
                             grades: this.studentGrades
                         });
-                        await this.loadData();
+                        // Update lokal instan tanpa download ulang seluruh database
+                        const idx = (this.data.tugas || []).findIndex(t => t.id === this.activeTaskForGrading.id);
+                        if (idx > -1 && res && res.nilaiMap) {
+                            this.data.tugas[idx].nilaiMap = res.nilaiMap;
+                            this.data.tugas[idx].nilai = null;
+                        }
+                        this.applyAdminFilters();
+                        this.rebuildDerivedCaches();
                         this.showNilaiModal = false;
                         this.showInfoList('Sukses', ['Rekap nilai berhasil disimpan secara atomik.']);
                     } catch (err) {
@@ -1766,40 +2044,50 @@
                         this.isLoading = false;
                     }
                 },
-                exportNilaiExcel() {
+                async exportNilaiExcel() {
                     if (!this.activeTaskForGrading) return;
-                    const students = this.getStudentsForGrading();
-                    const rows = students.map((s, i) => {
-                        const sub = this.getSubmissionForStudent(s.id);
-                        return {
-                            No: i + 1,
-                            Username_NIS: s.username || '-',
-                            Nama_Siswa: s.nama,
-                            Kelas: s.info || '-',
-                            Nilai: this.studentGrades[s.id] !== '' ? this.studentGrades[s.id] : 'Belum Dinilai',
-                            Status_Pengumpulan: sub ? `Terkirim (${sub.date})` : 'Belum Mengumpulkan'
-                        };
-                    });
-                    const ws = XLSX.utils.json_to_sheet(rows);
-                    const wb = XLSX.utils.book_new();
-                    XLSX.utils.book_append_sheet(wb, ws, 'Rekap_Nilai');
-                    const safeTitle = (this.activeTaskForGrading.judul || 'Tugas').replace(/[^a-zA-Z0-9]/g, '_');
-                    XLSX.writeFile(wb, `Rekap_Nilai_${safeTitle}.xlsx`);
+                    try {
+                        const XLSX = await ensureXlsxLoaded();
+                        const students = this.getStudentsForGrading();
+                        const rows = students.map((s, i) => {
+                            const sub = this.getSubmissionForStudent(s.id);
+                            return {
+                                No: i + 1,
+                                Username_NIS: s.username || '-',
+                                Nama_Siswa: s.nama,
+                                Kelas: s.info || '-',
+                                Nilai: this.studentGrades[s.id] !== '' ? this.studentGrades[s.id] : 'Belum Dinilai',
+                                Status_Pengumpulan: sub ? `Terkirim (${sub.date})` : 'Belum Mengumpulkan'
+                            };
+                        });
+                        const ws = XLSX.utils.json_to_sheet(rows);
+                        const wb = XLSX.utils.book_new();
+                        XLSX.utils.book_append_sheet(wb, ws, 'Rekap_Nilai');
+                        const safeTitle = (this.activeTaskForGrading.judul || 'Tugas').replace(/[^a-zA-Z0-9]/g, '_');
+                        XLSX.writeFile(wb, `Rekap_Nilai_${safeTitle}.xlsx`);
+                    } catch (err) {
+                        this.handleApiError(err, 'Gagal Export Excel');
+                    }
                 },
-                exportUsersExcel() {
-                    const rows = this.getFilteredUsers().map((u, i) => ({
-                        No: i + 1,
-                        ID: u.id,
-                        Username: u.username || '-',
-                        Nama: u.nama,
-                        Role: u.role,
-                        Info_Kelas: u.info || '-',
-                        Status: u.status
-                    }));
-                    const ws = XLSX.utils.json_to_sheet(rows);
-                    const wb = XLSX.utils.book_new();
-                    XLSX.utils.book_append_sheet(wb, ws, 'Data_Pengguna');
-                    XLSX.writeFile(wb, `Data_Pengguna_LMS_${new Date().toISOString().slice(0, 10)}.xlsx`);
+                async exportUsersExcel() {
+                    try {
+                        const XLSX = await ensureXlsxLoaded();
+                        const rows = this.getFilteredUsers().map((u, i) => ({
+                            No: i + 1,
+                            ID: u.id,
+                            Username: u.username || '-',
+                            Nama: u.nama,
+                            Role: u.role,
+                            Info_Kelas: u.info || '-',
+                            Status: u.status
+                        }));
+                        const ws = XLSX.utils.json_to_sheet(rows);
+                        const wb = XLSX.utils.book_new();
+                        XLSX.utils.book_append_sheet(wb, ws, 'Data_Pengguna');
+                        XLSX.writeFile(wb, `Data_Pengguna_LMS_${new Date().toISOString().slice(0, 10)}.xlsx`);
+                    } catch (err) {
+                        this.handleApiError(err, 'Gagal Export Excel');
+                    }
                 },
                 async backupDatabaseJSON() {
                     this.isLoading = true;
@@ -1993,7 +2281,7 @@
 
                             this.showUploadTugasModal = false;
                             this.showInfoList('Berhasil', [`Jawaban "${finalFileName}" berhasil diunggah dan tersimpan.`]);
-                            this.loadData().catch(() => {});
+                            this.reloadCollection('Tugas').catch(() => {});
                         }
                     } catch (err) {
                         if (err && err.status === 401) {
@@ -2013,7 +2301,19 @@
                 getSiswaAktifList() { return (this.data.adminUsers || []).filter(u => String(u.role).toLowerCase() === 'siswa' && String(u.status).toLowerCase() === 'aktif').map(u => `${u.nama} (${u.info || '-'})`); },
                 getGuruAktifList() { return (this.data.adminUsers || []).filter(u => String(u.role).toLowerCase() === 'guru' && String(u.status).toLowerCase() === 'aktif').map(u => u.nama); },
 
-                handleFileUpload(e) { const f = e.target.files[0]; if (!f) return; this.uploadForm.fileName = f.name; const r = new FileReader(); r.onload = (ev) => { const wb = XLSX.read(new Uint8Array(ev.target.result), { type: 'array' }); const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]); this.uploadForm.fileData = data.map(x => ({ nis: String(x.NIS || x.nis || ''), nama: String(x.NAMA || x.nama || '') })).filter(x => x.nis && x.nama); }; r.readAsArrayBuffer(f); },
+                async handleFileUpload(e) {
+                    const f = e.target.files[0]; if (!f) return;
+                    this.uploadForm.fileName = f.name;
+                    try {
+                        const XLSX = await ensureXlsxLoaded();
+                        const buf = await f.arrayBuffer();
+                        const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
+                        const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+                        this.uploadForm.fileData = data.map(x => ({ nis: String(x.NIS || x.nis || ''), nama: String(x.NAMA || x.nama || '') })).filter(x => x.nis && x.nama);
+                    } catch (err) {
+                        this.handleApiError(err, 'Gagal Membaca Excel');
+                    }
+                },
                 async processUpload() {
                     if (!this.uploadForm.fileData || !this.uploadForm.fileData.length) return;
                     this.uploadForm.isUploading = true;
@@ -2029,7 +2329,7 @@
                         const res = await apiClient.dbPost('import_users', { users });
                         this.showUploadModal = false;
                         this.uploadForm = { kelas: '', fileName: '', fileData: null, isUploading: false };
-                        await this.loadData();
+                        await this.reloadCollection('Pengguna');
                         this.showInfoList('Sukses', [`${res.imported || 0} siswa berhasil diimpor (${res.skipped || 0} duplikat/kosong dilewati).`]);
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Impor');
@@ -2037,8 +2337,31 @@
                         this.uploadForm.isUploading = false;
                     }
                 },
-                downloadUserTemplate() { const ws_data = [["username", "password", "nama", "role", "info", "status"], ["siswa01", "123456", "Siswa Contoh", "Siswa", "X.1", "Aktif"]]; const ws = XLSX.utils.aoa_to_sheet(ws_data); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Template_Pengguna"); XLSX.writeFile(wb, "Template_Data_Pengguna.xlsx"); },
-                handleUserFileUpload(e) { const f = e.target.files[0]; if (!f) return; this.uploadUserForm.fileName = f.name; const r = new FileReader(); r.onload = (ev) => { const wb = XLSX.read(new Uint8Array(ev.target.result), { type: 'array' }); const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]); this.uploadUserForm.fileData = data.map(x => ({ username: String(x.username || x.USERNAME || ''), password: String(x.password || x.PASSWORD || '123456'), nama: String(x.nama || x.NAMA || ''), role: String(x.role || x.ROLE || 'Siswa'), info: String(x.info || x.INFO || ''), status: String(x.status || x.STATUS || 'Aktif') })).filter(x => x.username && x.nama); }; r.readAsArrayBuffer(f); },
+                async downloadUserTemplate() {
+                    try {
+                        const XLSX = await ensureXlsxLoaded();
+                        const ws_data = [["username", "password", "nama", "role", "info", "status"], ["siswa01", "123456", "Siswa Contoh", "Siswa", "X.1", "Aktif"]];
+                        const ws = XLSX.utils.aoa_to_sheet(ws_data);
+                        const wb = XLSX.utils.book_new();
+                        XLSX.utils.book_append_sheet(wb, ws, "Template_Pengguna");
+                        XLSX.writeFile(wb, "Template_Data_Pengguna.xlsx");
+                    } catch (err) {
+                        this.handleApiError(err, 'Gagal Unduh Template');
+                    }
+                },
+                async handleUserFileUpload(e) {
+                    const f = e.target.files[0]; if (!f) return;
+                    this.uploadUserForm.fileName = f.name;
+                    try {
+                        const XLSX = await ensureXlsxLoaded();
+                        const buf = await f.arrayBuffer();
+                        const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
+                        const data = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+                        this.uploadUserForm.fileData = data.map(x => ({ username: String(x.username || x.USERNAME || ''), password: String(x.password || x.PASSWORD || '123456'), nama: String(x.nama || x.NAMA || ''), role: String(x.role || x.ROLE || 'Siswa'), info: String(x.info || x.INFO || ''), status: String(x.status || x.STATUS || 'Aktif') })).filter(x => x.username && x.nama);
+                    } catch (err) {
+                        this.handleApiError(err, 'Gagal Membaca Excel');
+                    }
+                },
                 async processUserUpload() {
                     if (!this.uploadUserForm.fileData || !this.uploadUserForm.fileData.length) return;
                     this.uploadUserForm.isUploading = true;
@@ -2046,7 +2369,7 @@
                         const res = await apiClient.dbPost('import_users', { users: this.uploadUserForm.fileData });
                         this.showUploadUserModal = false;
                         this.uploadUserForm = { fileName: '', fileData: null, isUploading: false };
-                        await this.loadData();
+                        await this.reloadCollection('Pengguna');
                         this.showInfoList('Sukses', [`${res.imported || 0} pengguna berhasil diimpor (${res.skipped || 0} duplikat/kosong dilewati).`]);
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Impor');
@@ -2056,7 +2379,8 @@
                 },
 
                 forceLocalLogout() {
-                    this.stopMessagePolling();
+                    this.stopRealtimeChat();
+                    const prevId = this.userId;
                     this.isLoggedIn = false;
                     this.userId = '';
                     this.userRole = '';
@@ -2068,8 +2392,14 @@
                     this.showLogoutModal = false;
                     this.loginFieldsUnlocked = false;
                     this.loginForm = { username: '', password: '' };
+                    const todayIdx = new Date().getDay();
+                    const dayMap = { 1: 'Senin', 2: 'Selasa', 3: 'Rabu', 4: 'Kamis', 5: 'Jumat' };
+                    this.jadwalMobileDay = dayMap[todayIdx] || 'Semua';
                     this.loginError = '';
-                    try { sessionStorage.removeItem('lms_active_tab'); } catch {}
+                    try {
+                        sessionStorage.removeItem('lms_active_tab');
+                        if (prevId) localStorage.removeItem(BOOTSTRAP_CACHE_PREFIX + prevId);
+                    } catch {}
                 },
 
                 async logout() {
@@ -2077,18 +2407,101 @@
                     this.forceLocalLogout();
                 },
                 getMenuLabel(id) { return this.menuItems.find(m => m.id === id)?.label || 'Menu'; },
+                getMobileBottomNav() {
+                    if (this.userRole === 'siswa') {
+                        return [
+                            { id: 'dashboard', label: 'Beranda', icon: 'ph-fill ph-squares-four' },
+                            { id: 'jadwal', label: 'Jadwal', icon: 'ph-fill ph-calendar-check' },
+                            { id: 'materi', label: 'Materi', icon: 'ph-fill ph-books' },
+                            { id: 'tugas', label: 'Tugas', icon: 'ph-fill ph-exam' },
+                            { id: 'chat', label: 'Pesan', icon: 'ph-fill ph-chat-circle-dots' }
+                        ];
+                    }
+                    if (this.userRole === 'guru') {
+                        return [
+                            { id: 'dashboard', label: 'Beranda', icon: 'ph-fill ph-squares-four' },
+                            { id: 'jadwal', label: 'Jadwal', icon: 'ph-fill ph-calendar-check' },
+                            { id: 'admin_materi', label: 'Materi', icon: 'ph-fill ph-folder-open' },
+                            { id: 'admin_nilai', label: 'Tugas', icon: 'ph-fill ph-file-text' },
+                            { id: 'chat', label: 'Pesan', icon: 'ph-fill ph-chat-circle-dots' }
+                        ];
+                    }
+                    return [
+                        { id: 'dashboard', label: 'Beranda', icon: 'ph-fill ph-squares-four' },
+                        { id: 'admin_users', label: 'Pengguna', icon: 'ph-fill ph-users-three' },
+                        { id: 'admin_nilai', label: 'Tugas', icon: 'ph-fill ph-file-text' },
+                        { id: 'chat', label: 'Pesan', icon: 'ph-fill ph-chat-circle-dots' },
+                        { id: '__more__', label: 'Menu', icon: 'ph-bold ph-list' }
+                    ];
+                },
                 getMyId() { return String(this.userId || ''); },
 
-                getUnreadTotal() { let myId = String(this.getMyId()); return (this.data.pesan || []).filter(p => String(p.penerimaId) === myId && p.isRead !== 'true').length; },
+                getUnreadTotal() {
+                    const myId = String(this.getMyId());
+                    const msgs = this.data.pesan || [];
+                    let count = 0;
+                    for (let i = 0; i < msgs.length; i++) {
+                        if (String(msgs[i].penerimaId) === myId && msgs[i].isRead !== 'true') count++;
+                    }
+                    return count;
+                },
+
+                // O(U + M) terindeks (jauh lebih cepat dibanding O(U x M)!)
                 getChatUsers() {
-                    let myId = String(this.getMyId()); let search = this.chatSearch.toLowerCase();
-                    return (this.data.adminUsers || []).filter(u => String(u.id) !== myId && `${u.nama || ''} ${u.info || ''} ${u.role || ''}`.toLowerCase().includes(search)).map(u => {
-                        let uId = String(u.id);
-                        let msgs = (this.data.pesan || []).filter(p => (String(p.pengirimId) === uId && String(p.penerimaId) === myId) || (String(p.pengirimId) === myId && String(p.penerimaId) === uId)).sort((a, b) => new Date(a.waktu) - new Date(b.waktu));
-                        let lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
-                        let unread = (this.data.pesan || []).filter(p => String(p.pengirimId) === uId && String(p.penerimaId) === myId && p.isRead !== 'true').length;
-                        return { ...u, lastMsg, unread };
-                    }).sort((a, b) => { if (b.lastMsg && a.lastMsg) return new Date(b.lastMsg.waktu) - new Date(a.lastMsg.waktu); if (b.lastMsg) return 1; if (a.lastMsg) return -1; return 0; });
+                    const myId = String(this.getMyId());
+                    const search = String(this.chatSearch || '').trim().toLowerCase();
+                    const partnerMap = new Map();
+                    const msgs = this.data.pesan || [];
+
+                    for (let i = 0; i < msgs.length; i++) {
+                        const p = msgs[i];
+                        const s = String(p.pengirimId);
+                        const r = String(p.penerimaId);
+                        let otherId = null;
+                        if (s === myId) otherId = r;
+                        else if (r === myId) otherId = s;
+                        if (!otherId) continue;
+
+                        const ts = Date.parse(p.waktu) || 0;
+                        let entry = partnerMap.get(otherId);
+                        if (!entry) {
+                            entry = { lastMsg: p, lastTs: ts, unread: 0 };
+                            partnerMap.set(otherId, entry);
+                        } else if (ts >= entry.lastTs) {
+                            entry.lastMsg = p;
+                            entry.lastTs = ts;
+                        }
+                        if (s === otherId && r === myId && p.isRead !== 'true') {
+                            entry.unread++;
+                        }
+                    }
+
+                    const users = this.data.adminUsers || [];
+                    const result = [];
+                    for (let i = 0; i < users.length; i++) {
+                        const u = users[i];
+                        const uId = String(u.id);
+                        if (uId === myId) continue;
+                        if (search && !`${u.nama || ''} ${u.info || ''} ${u.role || ''}`.toLowerCase().includes(search)) continue;
+                        const info = partnerMap.get(uId);
+                        result.push({
+                            ...u,
+                            lastMsg: info ? info.lastMsg : null,
+                            lastTs: info ? info.lastTs : 0,
+                            unread: info ? info.unread : 0
+                        });
+                    }
+                    result.sort((a, b) => b.lastTs - a.lastTs || String(a.nama || '').localeCompare(String(b.nama || ''), 'id'));
+                    return search ? result : result.slice(0, this.chatContactLimit);
+                },
+
+                getActiveChatMessages() {
+                    if (!this.activeChatUser) return [];
+                    const myId = String(this.getMyId());
+                    const otherId = String(this.activeChatUser.id);
+                    return (this.data.pesan || [])
+                        .filter(msg => (String(msg.pengirimId) === myId && String(msg.penerimaId) === otherId) || (String(msg.pengirimId) === otherId && String(msg.penerimaId) === myId))
+                        .sort((a, b) => (Date.parse(a.waktu) || 0) - (Date.parse(b.waktu) || 0));
                 },
                 openChat(user) { this.activeChatUser = user; this.markChatReadBackground(user.id); this.scrollToBottom(); },
                 closeChat() { this.activeChatUser = null; },
@@ -2201,13 +2614,13 @@
     </div>
 
     <!-- Login Screen -->
-    <div x-show="isAppReady && !isLoggedIn" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-br from-[#1e3a8a] to-[#047857]">
-        <div class="relative w-full max-w-[430px] bg-white rounded-2xl shadow-2xl p-8 sm:p-9 m-4 transition-all transform scale-100">
-            <div class="flex flex-col items-center text-center mb-7">
+    <div x-show="isAppReady && !isLoggedIn" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-br from-[#1e3a8a] to-[#047857] overflow-y-auto py-6 px-4">
+        <div class="relative w-full max-w-[430px] bg-white rounded-2xl shadow-2xl p-6 sm:p-9 my-auto transition-all transform scale-100">
+            <div class="flex flex-col items-center text-center mb-6 sm:mb-7">
                 <template x-if="data.settings.showLogo && data.settings.logoUrl">
-                    <img :src="data.settings.logoUrl" alt="Logo Institusi" class="h-20 sm:h-24 w-auto logo-maintain mb-3.5 mx-auto drop-shadow-sm rounded-lg">
+                    <img :src="data.settings.logoUrl" alt="Logo Institusi" class="h-16 sm:h-24 w-auto logo-maintain mb-3 mx-auto drop-shadow-sm rounded-lg">
                 </template>
-                <h1 class="text-[20px] sm:text-[23px] font-black text-[#1e3a8a] tracking-tight leading-tight whitespace-nowrap mb-1.5" x-text="data.settings.namaInstitusi"></h1>
+                <h1 class="text-[19px] sm:text-[23px] font-black text-[#1e3a8a] tracking-tight leading-snug break-words mb-1.5" x-text="data.settings.namaInstitusi"></h1>
                 <p class="text-[12px] sm:text-[13px] text-[#10b981] font-bold tracking-wide">Transformasi Digital untuk Masa Depan</p>
             </div>
             
@@ -2233,12 +2646,12 @@
                     <div x-show="loginLoading" class="animate-spin rounded-full h-5 w-5 border-b-2 border-white" style="display: none;"></div>
                 </button>
             </form>
-            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.1 • Direct Firebase Cloud</p>
+            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.3 • Mobile-Ready Cloud</p>
         </div>
     </div>
 
     <!-- Main App UI -->
-    <div x-show="isAppReady && isLoggedIn" x-cloak class="flex h-screen overflow-hidden w-full">
+    <div x-show="isAppReady && isLoggedIn" x-cloak class="flex h-app-screen overflow-hidden w-full">
         <!-- Mobile Drawer Backdrop -->
         <div x-show="mobileMenuOpen" @click="mobileMenuOpen = false" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-30 md:hidden" style="display: none;"></div>
 
@@ -2299,24 +2712,24 @@
         </aside>
 
         <!-- Main Content Area -->
-        <div class="flex-1 flex flex-col h-screen overflow-hidden">
+        <div class="flex-1 flex flex-col h-app-screen overflow-hidden">
             <!-- Header Desktop & Mobile -->
-            <header class="flex bg-white h-16 items-center justify-between px-4 md:px-8 shadow-sm border-b border-slate-100 shrink-0">
-                <div class="flex items-center space-x-3">
-                    <button @click="mobileMenuOpen = true" class="md:hidden p-2 bg-slate-50 text-slate-700 rounded-xl border border-slate-200">
+            <header class="flex bg-white h-14 md:h-16 items-center justify-between px-3.5 md:px-8 shadow-sm border-b border-slate-100 shrink-0">
+                <div class="flex items-center space-x-2.5 min-w-0">
+                    <button @click="mobileMenuOpen = true" class="md:hidden p-2 bg-slate-50 text-slate-700 rounded-xl border border-slate-200 shrink-0">
                         <i class="ph-bold ph-list text-xl"></i>
                     </button>
-                    <h2 class="text-xs font-black text-slate-800 uppercase tracking-[2px]" x-text="getMenuLabel(activeTab)"></h2>
+                    <h2 class="text-xs font-black text-slate-800 uppercase tracking-[1.5px] md:tracking-[2px] truncate" x-text="getMenuLabel(activeTab)"></h2>
                 </div>
-                <div class="flex items-center space-x-3 md:space-x-4">
+                <div class="flex items-center space-x-2 md:space-x-4 shrink-0">
                     <span class="hidden sm:inline-block text-[11px] font-bold text-slate-500 bg-slate-50 px-4 py-2 rounded-full border border-slate-100" x-text="getCurrentDate()"></span>
-                    <button @click="refreshData()" class="p-2.5 bg-slate-50 text-[#1e3a8a] hover:bg-blue-50 rounded-xl transition shadow-sm border border-slate-100" title="Refresh Data">
-                        <i class="ph-bold ph-arrows-clockwise text-lg" :class="isLoading && 'animate-spin'"></i>
+                    <button @click="refreshData()" class="p-2 md:p-2.5 bg-slate-50 text-[#1e3a8a] hover:bg-blue-50 rounded-xl transition shadow-sm border border-slate-100" title="Refresh Data">
+                        <i class="ph-bold ph-arrows-clockwise text-lg" :class="(isLoading || isSyncingBg) && 'animate-spin'"></i>
                     </button>
                 </div>
             </header>
 
-            <main class="flex-1 overflow-y-auto custom-scrollbar p-4 md:p-6 relative bg-slate-50/50 flex flex-col">
+            <main :class="(activeTab === 'chat' && activeChatUser) ? 'p-2 md:p-6' : 'p-3.5 pb-24 md:p-6'" class="flex-1 overflow-y-auto custom-scrollbar relative bg-slate-50/50 flex flex-col">
                 <div x-show="isLoading" class="absolute inset-0 bg-white/70 flex flex-col items-center justify-center z-50 backdrop-blur-sm" style="display: none;">
                     <div class="animate-spin rounded-full h-10 w-10 border-b-2 border-[#1e3a8a] mb-3"></div>
                     <p class="text-[10px] text-slate-500 font-black uppercase tracking-[3px]">Sinkronisasi Firebase</p>
@@ -2324,14 +2737,15 @@
 
                 <div class="flex-1">
                     <!-- Dashboard -->
-                    <div x-show="activeTab === 'dashboard'">
-                        <div class="bg-gradient-to-r from-[#1e3a8a] to-[#047857] rounded-3xl p-8 text-white shadow-xl mb-8 flex items-center justify-between relative overflow-hidden">
+                    <template x-if="activeTab === 'dashboard'">
+                    <div>
+                        <div class="bg-gradient-to-r from-[#1e3a8a] to-[#047857] rounded-2xl sm:rounded-3xl p-5 sm:p-8 text-white shadow-xl mb-5 sm:mb-8 flex items-center justify-between relative overflow-hidden">
                             <div class="relative z-10">
-                                <h3 class="text-2xl font-black mb-2">Halo, <span x-text="userName"></span>!</h3>
-                                <p class="text-blue-100 text-xs font-medium">Selamat datang di dashboard <span class="font-bold text-white">Sistem Akademik Terpadu</span> <span x-text="data.settings.namaInstitusi !== 'Sistem Akademik Terpadu' ? ' - ' + data.settings.namaInstitusi : ''"></span>.</p>
+                                <h3 class="text-xl sm:text-2xl font-black mb-1.5 sm:mb-2">Halo, <span x-text="userName"></span>!</h3>
+                                <p class="text-blue-100 text-xs font-medium leading-relaxed">Selamat datang di dashboard <span class="font-bold text-white">Sistem Akademik Terpadu</span> <span x-text="data.settings.namaInstitusi !== 'Sistem Akademik Terpadu' ? ' - ' + data.settings.namaInstitusi : ''"></span>.</p>
                             </div>
                         </div>
-                        <div class="grid grid-cols-2 md:grid-cols-4 gap-5 mb-8">
+                        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-5 mb-6 sm:mb-8">
                             <div @click="showInfoList('Daftar Materi', getMateriList())" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 cursor-pointer hover:shadow-lg transition-all border-b-4 border-b-blue-600 hover:-translate-y-1">
                                 <span class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-2" x-text="userRole === 'siswa' ? 'Materi Kelas Saya' : (userRole === 'guru' ? 'Materi Saya' : 'Total Materi')"></span>
                                 <span class="text-3xl font-black text-slate-800" x-text="getVisibleMateri().length"></span>
@@ -2379,15 +2793,17 @@
                             </div>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Jadwal Pelajaran -->
-                    <div x-show="activeTab === 'jadwal'" style="display: none;">
+                    <template x-if="activeTab === 'jadwal'">
+                    <div>
                         <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 mb-6">
                             <h3 class="text-sm font-black text-slate-800 uppercase tracking-wider">Jadwal Agenda Mingguan</h3>
                             <div class="flex flex-wrap items-center gap-2 w-full md:w-auto">
                                 <div class="relative flex-1 md:flex-none md:w-48">
                                     <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-                                    <input type="text" x-model="jadwalFilterSearch" placeholder="Cari mapel/guru/ruang..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:border-[#1e3a8a]">
+                                    <input type="text" x-model.debounce.150ms="jadwalFilterSearch" placeholder="Cari mapel/guru/ruang..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:border-[#1e3a8a]">
                                 </div>
                                 <select x-show="['admin','guru'].includes(userRole)" x-model="jadwalFilterKelas" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
                                     <option value="Semua">Semua Kelas</option>
@@ -2399,9 +2815,17 @@
                                 <button x-show="['admin','guru'].includes(userRole)" @click="openJadwalModal()" class="bg-[#1e3a8a] hover:bg-[#1e40af] text-white px-4 py-2 rounded-xl text-xs font-bold shadow-lg shadow-blue-900/20 transition-colors">Tambah Jadwal</button>
                             </div>
                         </div>
-                        <div class="grid grid-cols-1 md:grid-cols-5 gap-5">
+                        <!-- Pemilih Hari Cepat khusus HP -->
+                        <div class="flex md:hidden items-center gap-1.5 overflow-x-auto pb-3 mb-2 custom-scrollbar">
+                            <template x-for="d in ['Semua','Senin','Selasa','Rabu','Kamis','Jumat']" :key="d">
+                                <button type="button" @click="jadwalMobileDay = d"
+                                    :class="jadwalMobileDay === d ? 'bg-[#1e3a8a] text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200'"
+                                    class="px-3.5 py-2 rounded-xl text-[11px] font-black uppercase tracking-wide shrink-0 transition-colors" x-text="d"></button>
+                            </template>
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-5 gap-4 md:gap-5">
                             <template x-for="h in ['Senin','Selasa','Rabu','Kamis','Jumat']" :key="h">
-                                <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm min-h-[200px]">
+                                <div :class="(jadwalMobileDay === 'Semua' || jadwalMobileDay === h) ? 'block' : 'hidden md:block'" class="bg-white rounded-2xl border border-slate-200 p-4 md:p-5 shadow-sm min-h-[160px] md:min-h-[200px]">
                                     <h4 class="text-[11px] font-black text-[#1e3a8a] uppercase mb-4 pb-3 border-b border-slate-100 flex justify-between items-center">
                                         <span x-text="h"></span>
                                         <span class="text-[9px] font-bold text-slate-400 bg-slate-50 px-2 py-0.5 rounded-full" x-text="getFilteredJadwalByHari(h).length"></span>
@@ -2428,15 +2852,46 @@
                             </template>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Guru Berkas -->
-                    <div x-show="activeTab === 'guru_berkas'" style="display: none;">
+                    <template x-if="activeTab === 'guru_berkas'">
+                    <div>
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden mb-6">
                             <div class="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50/50 flex-wrap gap-4">
                                 <div><h3 class="text-xs font-black text-slate-800 uppercase tracking-widest">Target Kelengkapan Perangkat Pembelajaran</h3></div>
                                 <button @click="openBerkasModal(null)" class="bg-[#1e3a8a] text-white px-4 py-2.5 rounded-xl text-[10px] font-bold"><i class="ph-bold ph-plus mr-1.5"></i> Tambah Mandiri</button>
                             </div>
-                            <div class="overflow-x-auto">
+                            <!-- Mobile Cards Perangkat Guru -->
+                            <div class="md:hidden divide-y divide-slate-100">
+                                <template x-for="t in getGuruBerkasTargets()" :key="'m-' + t.mapel + t.kelas">
+                                    <div class="p-4 space-y-3">
+                                        <div class="flex items-start justify-between gap-2">
+                                            <div>
+                                                <div class="font-black text-slate-800 text-sm" x-text="t.mapel"></div>
+                                                <span class="inline-block mt-1 px-2 py-0.5 rounded text-[9px] font-black uppercase bg-blue-50 text-[#1e3a8a]" x-text="'Kelas: ' + t.kelas"></span>
+                                            </div>
+                                            <button x-show="t.id" @click="confirmDelete('BerkasGuru', t.id, t.mapel)" class="p-2 bg-red-50 text-red-500 rounded-xl"><i class="ph-bold ph-trash"></i></button>
+                                        </div>
+                                        <div class="grid grid-cols-3 gap-2 text-center">
+                                            <div class="p-2 rounded-xl text-[10px] font-bold" :class="t.modulAjar ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-500'">
+                                                <div class="text-[8px] uppercase opacity-75">Modul</div>
+                                                <div x-text="t.modulAjar ? 'Ada' : 'Belum'"></div>
+                                            </div>
+                                            <div class="p-2 rounded-xl text-[10px] font-bold" :class="t.prosem ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-500'">
+                                                <div class="text-[8px] uppercase opacity-75">Prosem</div>
+                                                <div x-text="t.prosem ? 'Ada' : 'Belum'"></div>
+                                            </div>
+                                            <div class="p-2 rounded-xl text-[10px] font-bold" :class="t.prota ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-500'">
+                                                <div class="text-[8px] uppercase opacity-75">Prota</div>
+                                                <div x-text="t.prota ? 'Ada' : 'Belum'"></div>
+                                            </div>
+                                        </div>
+                                        <button @click="openBerkasModal(t)" class="w-full py-2.5 bg-blue-50 text-[#1e3a8a] rounded-xl text-[11px] font-black uppercase"><i class="ph-bold ph-pencil-simple mr-1"></i> Kelola / Upload</button>
+                                    </div>
+                                </template>
+                            </div>
+                            <div class="hidden md:block overflow-x-auto">
                                 <table class="w-full text-left border-collapse text-sm">
                                     <thead class="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-wider border-b border-slate-100">
                                         <tr><th class="px-6 py-4">Target (Mapel & Kelas)</th><th class="px-6 py-4 text-center">Modul Ajar</th><th class="px-6 py-4 text-center">Prosem</th><th class="px-6 py-4 text-center">Prota</th><th class="px-6 py-4 text-center">Aksi / Upload</th></tr>
@@ -2461,9 +2916,11 @@
                             </div>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Materi -->
-                    <div x-show="activeTab === 'materi'" style="display: none;">
+                    <template x-if="activeTab === 'materi'">
+                    <div>
                         <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-6">
                             <div class="flex items-center space-x-2">
                                 <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Materi Pembelajaran</h3>
@@ -2472,7 +2929,7 @@
                             <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                                 <div class="relative flex-1 sm:w-56">
                                     <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-                                    <input type="text" x-model="materiSearch" placeholder="Cari judul / guru..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:border-[#1e3a8a]">
+                                    <input type="text" x-model.debounce.150ms="materiSearch" placeholder="Cari judul / guru..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:border-[#1e3a8a]">
                                 </div>
                                 <select x-model="materiFilterMapel" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
                                     <option value="Semua">Semua Mapel</option>
@@ -2484,7 +2941,7 @@
                             <template x-for="materi in getFilteredMateri(false)" :key="materi.id">
                                 <div @click="openDetailMateri(materi)" class="bg-white rounded-3xl overflow-hidden shadow-sm border border-slate-100 hover:shadow-xl transition-all group flex flex-col cursor-pointer hover:border-[#1e3a8a]">
                                     <div class="h-40 overflow-hidden relative shrink-0">
-                                        <img :src="materi.cover || 'https://images.unsplash.com/photo-1532094349884-543bc11b234d?w=400&q=80'" class="w-full h-full object-cover transform group-hover:scale-110 transition-transform duration-500">
+                                        <img :src="materi.cover || 'https://images.unsplash.com/photo-1532094349884-543bc11b234d?w=400&q=80'" loading="lazy" decoding="async" class="w-full h-full object-cover transform group-hover:scale-110 transition-transform duration-500">
                                         <span class="absolute top-4 left-4 bg-white/90 backdrop-blur text-[#1e3a8a] text-[10px] font-black px-3 py-1 rounded-full shadow-sm uppercase tracking-wider" x-text="materi.mapel"></span>
                                     </div>
                                     <div class="p-5 flex flex-col flex-1">
@@ -2502,9 +2959,11 @@
                             <div x-show="!getFilteredMateri(false).length" class="col-span-full py-20 text-center text-slate-400 font-medium italic">Tidak ada materi yang cocok.</div>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Tugas -->
-                    <div x-show="activeTab === 'tugas'" style="display: none;">
+                    <template x-if="activeTab === 'tugas'">
+                    <div>
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
                             <div class="p-6 border-b border-slate-100 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 bg-slate-50/50">
                                 <div class="flex items-center space-x-2">
@@ -2514,7 +2973,7 @@
                                 <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
                                     <div class="relative flex-1 sm:w-48">
                                         <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-                                        <input type="text" x-model="tugasSearch" placeholder="Cari judul tugas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
+                                        <input type="text" x-model.debounce.150ms="tugasSearch" placeholder="Cari judul tugas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
                                     </div>
                                     <select x-model="tugasFilterMapel" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
                                         <option value="Semua">Semua Mapel</option>
@@ -2529,7 +2988,52 @@
                                     </select>
                                 </div>
                             </div>
-                            <div class="overflow-x-auto">
+                            <!-- Mobile Cards Tugas Siswa -->
+                            <div class="md:hidden divide-y divide-slate-100">
+                                <template x-for="t in getFilteredTugas(false)" :key="'mt-' + t.id">
+                                    <div class="p-4 space-y-3">
+                                        <div class="flex items-start justify-between gap-2">
+                                            <div class="min-w-0">
+                                                <span class="inline-block px-2.5 py-0.5 bg-blue-50 text-[#1e3a8a] rounded-full text-[9px] font-black uppercase tracking-wider mb-1" x-text="t.mapel"></span>
+                                                <h4 class="text-sm font-black text-slate-800 leading-snug" x-text="t.judul"></h4>
+                                            </div>
+                                            <div class="shrink-0 text-right">
+                                                <span x-show="getStudentScore(t) !== null" class="px-3 py-1 rounded-full text-xs font-black inline-block" :class="Number(getStudentScore(t)) >= Number(t.kkm || 75) ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'" x-text="getStudentScore(t)"></span>
+                                                <span x-show="getStudentScore(t) === null" class="px-2.5 py-1 rounded-full text-[9px] font-black bg-amber-50 text-amber-600 inline-block">Belum Dinilai</span>
+                                            </div>
+                                        </div>
+                                        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                            <span class="font-bold text-red-500 flex items-center"><i class="ph-bold ph-calendar-blank mr-1"></i>DL: <span class="ml-1" x-text="t.deadline"></span></span>
+                                            <template x-if="getStudentSubmission(t)">
+                                                <button @click="openFileLink(getStudentSubmission(t).url, getStudentSubmission(t).name)" class="px-2.5 py-1 bg-emerald-50 text-[#10b981] rounded-lg text-[10px] font-bold"><i class="ph-bold ph-check-circle mr-1"></i>Lihat Jawaban</button>
+                                            </template>
+                                            <template x-if="!getStudentSubmission(t)">
+                                                <span class="text-[10px] font-bold text-slate-400 italic">Belum kumpul file</span>
+                                            </template>
+                                        </div>
+                                        <div class="flex gap-2 pt-1">
+                                            <template x-if="getStudentScore(t) === null || Number(getStudentScore(t)) < Number(t.kkm || 75)">
+                                                <button @click="openFileLink(t.link, t.judul)" class="flex-1 py-2.5 flex items-center justify-center bg-blue-50 text-[#1e3a8a] font-black rounded-xl text-[11px]"><i class="ph-bold ph-link mr-1.5"></i> Buka Soal</button>
+                                            </template>
+                                            <template x-if="getStudentScore(t) === null || Number(getStudentScore(t)) < Number(t.kkm || 75)">
+                                                <div class="flex-1">
+                                                    <template x-if="!isDeadlinePassed(t.deadline)">
+                                                        <button @click="openUploadTugasModal(t)" class="w-full py-2.5 flex items-center justify-center bg-[#10b981] text-white font-black rounded-xl text-[11px] shadow-sm"><i class="ph-bold ph-upload-simple mr-1.5"></i> Upload</button>
+                                                    </template>
+                                                    <template x-if="isDeadlinePassed(t.deadline)">
+                                                        <span class="w-full py-2.5 flex items-center justify-center bg-slate-100 text-slate-400 font-bold rounded-xl text-[11px]"><i class="ph-bold ph-clock mr-1"></i> Waktu Habis</span>
+                                                    </template>
+                                                </div>
+                                            </template>
+                                            <template x-if="getStudentScore(t) !== null && Number(getStudentScore(t)) >= Number(t.kkm || 75)">
+                                                <div class="w-full py-2 bg-emerald-50 text-emerald-700 rounded-xl text-[11px] font-black text-center"><i class="ph-bold ph-seal-check mr-1"></i> Tugas Tuntas (≥ KKM)</div>
+                                            </template>
+                                        </div>
+                                    </div>
+                                </template>
+                                <div x-show="!getFilteredTugas(false).length" class="p-10 text-center text-slate-400 italic">Tidak ada tugas yang cocok.</div>
+                            </div>
+                            <div class="hidden md:block overflow-x-auto">
                                 <table class="w-full text-left border-collapse text-sm">
                                     <thead class="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-wider border-b border-slate-100">
                                         <tr><th class="px-6 py-4">Mata Pelajaran</th><th class="px-6 py-4">Judul Tugas</th><th class="px-6 py-4">Batas Waktu</th><th class="px-6 py-4 text-center">File Terkirim</th><th class="px-6 py-4 text-center">Nilai Saya</th><th class="px-6 py-4 text-center">Aksi / Tautan</th></tr>
@@ -2572,16 +3076,18 @@
                             </div>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Admin Kelola Informasi -->
-                    <div x-show="activeTab === 'admin_informasi'" style="display: none;">
+                    <template x-if="activeTab === 'admin_informasi'">
+                    <div>
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
                             <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
                                 <h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Papan Informasi & Pengumuman</h3>
                                 <div class="flex flex-wrap items-center gap-2 w-full md:w-auto">
                                     <div class="relative flex-1 sm:w-48">
                                         <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-                                        <input type="text" x-model="infoSearch" placeholder="Cari pengumuman..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
+                                        <input type="text" x-model.debounce.150ms="infoSearch" placeholder="Cari pengumuman..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
                                     </div>
                                     <select x-model="infoFilterKelas" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
                                         <option value="Semua">Semua Kelas</option>
@@ -2590,7 +3096,32 @@
                                     <button @click="openInformasiModal()" class="bg-[#1e3a8a] text-white px-5 py-2.5 rounded-xl text-xs font-bold">Buat Pengumuman</button>
                                 </div>
                             </div>
-                            <div class="overflow-x-auto">
+                            <!-- Mobile Cards Kelola Informasi -->
+                            <div class="md:hidden divide-y divide-slate-100">
+                                <template x-for="(info, index) in getFilteredAdminInformasi()" :key="'mi-' + info.id">
+                                    <div class="p-4 space-y-2.5">
+                                        <div class="flex items-start justify-between gap-2">
+                                            <div class="min-w-0">
+                                                <div class="text-[10px] font-bold text-slate-400" x-text="info.tanggal + ' • ' + info.penulis"></div>
+                                                <div class="font-black text-slate-800 text-sm leading-snug mt-0.5" x-text="info.judul"></div>
+                                            </div>
+                                            <span class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase bg-slate-100 text-slate-600 shrink-0" x-text="(info.kelasTarget && !info.kelasTarget.includes('Semua')) ? 'Kls ' + info.kelasTarget : 'Semua'"></span>
+                                        </div>
+                                        <div class="flex items-center justify-between pt-1">
+                                            <div x-show="!infoSearch && infoFilterKelas === 'Semua' && userRole === 'admin'" class="flex space-x-1">
+                                                <button @click="moveInfoUp(index)" :disabled="index === 0" class="p-2 bg-slate-50 rounded-lg text-slate-500 disabled:opacity-30"><i class="ph-bold ph-caret-up"></i></button>
+                                                <button @click="moveInfoDown(index)" :disabled="index === (data.adminInformasi.length - 1)" class="p-2 bg-slate-50 rounded-lg text-slate-500 disabled:opacity-30"><i class="ph-bold ph-caret-down"></i></button>
+                                            </div>
+                                            <div class="flex space-x-2 ml-auto">
+                                                <button @click="openInformasiModal(info)" class="px-3 py-2 bg-blue-50 text-[#1e3a8a] rounded-xl text-[10px] font-black uppercase"><i class="ph-bold ph-pencil-simple mr-1"></i>Edit</button>
+                                                <button @click="confirmDelete('Informasi', info.id, info.judul)" class="p-2 bg-red-50 text-red-600 rounded-xl"><i class="ph-bold ph-trash"></i></button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </template>
+                                <div x-show="!getFilteredAdminInformasi().length" class="p-8 text-center text-slate-400 italic">Tidak ada pengumuman yang cocok.</div>
+                            </div>
+                            <div class="hidden md:block overflow-x-auto">
                                 <table class="w-full text-left">
                                     <thead class="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-widest border-b border-slate-100">
                                         <tr><th class="px-6 py-4">Tanggal</th><th class="px-6 py-4">Judul Pengumuman</th><th class="px-6 py-4 text-center">Kelas Target</th><th class="px-6 py-4 text-center">Penulis</th><th class="px-6 py-4 text-center">Aksi</th></tr>
@@ -2618,15 +3149,36 @@
                             </div>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Admin Kelola Kelas -->
-                    <div x-show="activeTab === 'admin_kelas'" style="display: none;">
+                    <template x-if="activeTab === 'admin_kelas'">
+                    <div>
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
                             <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex justify-between items-center">
                                 <h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Database Kelas</h3>
                                 <button @click="openKelasModal()" class="bg-[#1e3a8a] text-white px-5 py-2.5 rounded-xl text-xs font-bold">Buat Kelas Baru</button>
                             </div>
-                            <div class="overflow-x-auto">
+                            <!-- Mobile Cards Kelola Kelas -->
+                            <div class="md:hidden divide-y divide-slate-100">
+                                <template x-for="k in data.adminKelas || []" :key="'mk-' + k.id">
+                                    <div class="p-4 flex items-center justify-between gap-3">
+                                        <div class="min-w-0">
+                                            <div class="flex items-center gap-2">
+                                                <span class="font-black text-slate-800 text-base" x-text="k.namaKelas"></span>
+                                                <span class="px-2.5 py-0.5 bg-blue-50 text-blue-600 rounded-full font-black text-[10px]" x-text="getJumlahSiswaKelas(k.namaKelas) + ' siswa'"></span>
+                                            </div>
+                                            <p class="text-[11px] font-bold text-slate-500 truncate mt-0.5" x-text="k.waliKelas"></p>
+                                        </div>
+                                        <div class="flex items-center space-x-1.5 shrink-0">
+                                            <button @click="uploadForm.kelas = k.namaKelas; showUploadModal = true" class="p-2.5 bg-emerald-50 text-emerald-600 rounded-xl"><i class="ph-bold ph-file-xls text-base"></i></button>
+                                            <button @click="openKelasModal(k)" class="p-2.5 bg-blue-50 text-[#1e3a8a] rounded-xl"><i class="ph-bold ph-pencil-simple text-base"></i></button>
+                                            <button @click="confirmDelete('Kelas', k.id, k.namaKelas)" class="p-2.5 bg-red-50 text-red-600 rounded-xl"><i class="ph-bold ph-trash text-base"></i></button>
+                                        </div>
+                                    </div>
+                                </template>
+                            </div>
+                            <div class="hidden md:block overflow-x-auto">
                                 <table class="w-full text-left">
                                     <thead class="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-widest border-b border-slate-100">
                                         <tr><th class="px-6 py-4">Nama Kelas</th><th class="px-6 py-4">Wali Kelas</th><th class="px-6 py-4 text-center">Jumlah Siswa</th><th class="px-6 py-4 text-center">Aksi Manajemen</th></tr>
@@ -2649,9 +3201,11 @@
                             </div>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Admin Data Pengguna -->
-                    <div x-show="activeTab === 'admin_users'" style="display: none;">
+                    <template x-if="activeTab === 'admin_users'">
+                    <div>
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
                             <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex flex-col gap-4">
                                 <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
@@ -2669,32 +3223,55 @@
                                 <div class="flex flex-wrap items-center gap-2">
                                     <div class="relative flex-1 min-w-[200px]">
                                         <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-                                        <input type="text" x-model="userSearch" placeholder="Cari nama, username/NIS, atau kelas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:border-[#1e3a8a]">
+                                        <input type="text" x-model.debounce.150ms="userSearch" @input="userPage = 1" placeholder="Cari nama, username/NIS, atau kelas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:border-[#1e3a8a]">
                                     </div>
-                                    <select x-model="userFilterRole" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                    <select x-model="userFilterRole" @change="userPage = 1" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
                                         <option value="Semua">Semua Role</option>
                                         <option value="Siswa">Siswa</option>
                                         <option value="Guru">Guru</option>
                                         <option value="Admin">Admin</option>
                                     </select>
-                                    <select x-model="userFilterKelas" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                    <select x-model="userFilterKelas" @change="userPage = 1" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
                                         <option value="Semua">Semua Kelas</option>
                                         <template x-for="k in getDaftarKelas()" :key="k"><option :value="k" x-text="'Kelas ' + k"></option></template>
                                     </select>
-                                    <select x-model="userFilterStatus" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
+                                    <select x-model="userFilterStatus" @change="userPage = 1" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
                                         <option value="Semua">Semua Status</option>
                                         <option value="Aktif">Aktif</option>
                                         <option value="Nonaktif">Nonaktif</option>
                                     </select>
                                 </div>
                             </div>
-                            <div class="overflow-x-auto">
+                            <!-- Mobile Cards Data Pengguna -->
+                            <div class="md:hidden divide-y divide-slate-100">
+                                <template x-for="u in getPaginatedUsers()" :key="'mu-' + u.id">
+                                    <div class="p-4 flex items-center justify-between gap-3">
+                                        <div class="flex items-center min-w-0">
+                                            <div class="w-10 h-10 rounded-full bg-emerald-50 text-[#10b981] flex items-center justify-center font-black text-sm mr-3 shrink-0" x-text="(u.nama||'U').charAt(0)"></div>
+                                            <div class="min-w-0">
+                                                <div class="font-black text-slate-800 text-sm truncate" x-text="u.nama"></div>
+                                                <div class="text-[10px] font-bold text-slate-400 uppercase truncate" x-text="'@' + (u.username || '-') + ' | ' + (u.info || '-')"></div>
+                                                <div class="flex items-center gap-1.5 mt-1">
+                                                    <span class="px-2 py-0.5 rounded text-[9px] font-black uppercase bg-slate-100 text-slate-600" x-text="u.role"></span>
+                                                    <span class="px-2 py-0.5 rounded-full text-[9px] font-black uppercase" :class="u.status === 'Aktif' ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'" x-text="u.status"></span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="flex space-x-1.5 shrink-0">
+                                            <button @click="openUserModal(u)" class="p-2.5 bg-blue-50 text-[#1e3a8a] rounded-xl"><i class="ph-bold ph-pencil-simple text-base"></i></button>
+                                            <button @click="confirmDelete('Pengguna', u.id, u.nama)" class="p-2.5 bg-red-50 text-red-600 rounded-xl"><i class="ph-bold ph-trash text-base"></i></button>
+                                        </div>
+                                    </div>
+                                </template>
+                                <div x-show="!getFilteredUsers().length" class="p-8 text-center text-slate-400 italic">Tidak ada pengguna yang sesuai filter.</div>
+                            </div>
+                            <div class="hidden md:block overflow-x-auto">
                                 <table class="w-full text-left">
                                     <thead class="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-widest border-b border-slate-100">
                                         <tr><th class="px-6 py-4">Informasi Akun</th><th class="px-6 py-4">Role Akses</th><th class="px-6 py-4 text-center">Status</th><th class="px-6 py-4 text-center">Aksi Manajemen</th></tr>
                                     </thead>
                                     <tbody class="text-xs divide-y divide-slate-50">
-                                        <template x-for="u in getFilteredUsers()" :key="u.id">
+                                        <template x-for="u in getPaginatedUsers()" :key="u.id">
                                             <tr class="hover:bg-slate-50">
                                                 <td class="px-6 py-4 flex items-center">
                                                     <div class="w-10 h-10 rounded-full bg-emerald-50 text-[#10b981] flex items-center justify-center font-black text-sm mr-4 shrink-0" x-text="(u.nama||'U').charAt(0)"></div>
@@ -2714,11 +3291,20 @@
                                 </table>
                                 <div x-show="!getFilteredUsers().length" class="p-8 text-center text-slate-400 italic">Tidak ada pengguna yang sesuai filter.</div>
                             </div>
+                            <div x-show="getUserTotalPages() > 1" class="px-4 md:px-6 py-4 border-t border-slate-100 bg-slate-50/40 flex items-center justify-between text-xs">
+                                <span class="font-bold text-slate-500" x-text="'Hal ' + userPage + ' / ' + getUserTotalPages()"></span>
+                                <div class="flex items-center space-x-2">
+                                    <button type="button" @click="if(userPage > 1) userPage--" :disabled="userPage <= 1" class="px-3 py-1.5 bg-white border border-slate-200 rounded-lg font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40">Sebelumnya</button>
+                                    <button type="button" @click="if(userPage < getUserTotalPages()) userPage++" :disabled="userPage >= getUserTotalPages()" class="px-3 py-1.5 bg-white border border-slate-200 rounded-lg font-bold text-slate-600 hover:bg-slate-100 disabled:opacity-40">Berikutnya</button>
+                                </div>
+                            </div>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Admin Kelola Materi -->
-                    <div x-show="activeTab === 'admin_materi'" style="display: none;">
+                    <template x-if="activeTab === 'admin_materi'">
+                    <div>
                         <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 mb-6">
                             <div class="flex items-center space-x-2">
                                 <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Bank Materi & Modul</h3>
@@ -2727,7 +3313,7 @@
                             <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
                                 <div class="relative flex-1 sm:w-48">
                                     <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-                                    <input type="text" x-model="materiSearch" placeholder="Cari materi..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
+                                    <input type="text" x-model.debounce.150ms="materiSearch" placeholder="Cari materi..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
                                 </div>
                                 <select x-model="materiFilterMapel" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
                                     <option value="Semua">Semua Mapel</option>
@@ -2761,9 +3347,11 @@
                             <div x-show="!getFilteredMateri(true).length" class="col-span-full py-16 text-center text-slate-400 italic">Tidak ada materi yang sesuai filter.</div>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Admin Kelola Nilai -->
-                    <div x-show="activeTab === 'admin_nilai'" style="display: none;">
+                    <template x-if="activeTab === 'admin_nilai'">
+                    <div>
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
                             <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
                                 <div class="flex items-center space-x-2">
@@ -2773,7 +3361,7 @@
                                 <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
                                     <div class="relative flex-1 sm:w-44">
                                         <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-                                        <input type="text" x-model="tugasSearch" placeholder="Cari tugas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
+                                        <input type="text" x-model.debounce.150ms="tugasSearch" placeholder="Cari tugas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
                                     </div>
                                     <select x-model="tugasFilterMapel" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white">
                                         <option value="Semua">Semua Mapel</option>
@@ -2786,7 +3374,32 @@
                                     <button @click="openTugasModal()" class="bg-[#1e3a8a] text-white px-5 py-2.5 rounded-xl text-xs font-bold">Buat Tugas Baru</button>
                                 </div>
                             </div>
-                            <div class="overflow-x-auto">
+                            <!-- Mobile Cards Kelola Tugas & Nilai -->
+                            <div class="md:hidden divide-y divide-slate-100">
+                                <template x-for="sub in getFilteredTugas(true)" :key="'mn-' + sub.id">
+                                    <div class="p-4 space-y-3">
+                                        <div class="flex items-start justify-between gap-2">
+                                            <div class="min-w-0">
+                                                <div class="text-[10px] font-black text-[#10b981] uppercase" x-text="sub.mapel"></div>
+                                                <div class="font-black text-slate-800 text-sm leading-snug mt-0.5" x-text="sub.judul"></div>
+                                            </div>
+                                            <span class="px-2.5 py-0.5 rounded-md text-[9px] font-black uppercase bg-slate-100 text-slate-600 shrink-0" x-text="(sub.kelasTarget && !sub.kelasTarget.includes('Semua')) ? 'Kls ' + sub.kelasTarget : 'Semua'"></span>
+                                        </div>
+                                        <div class="flex flex-wrap items-center gap-2 text-[10px]">
+                                            <span class="font-bold text-red-500"><i class="ph-bold ph-calendar-blank mr-1"></i>DL: <span x-text="sub.deadline"></span></span>
+                                            <span class="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-full font-black" x-text="'Kumpul: ' + getTaskProgressSummary(sub).submitted + '/' + getTaskProgressSummary(sub).total"></span>
+                                            <span class="px-2 py-0.5 bg-blue-50 text-[#1e3a8a] rounded-full font-black" x-text="'Dinilai: ' + getTaskProgressSummary(sub).graded + '/' + getTaskProgressSummary(sub).total"></span>
+                                        </div>
+                                        <div class="flex items-center gap-2">
+                                            <button @click="openKelolaNilai(sub)" class="flex-1 bg-[#1e3a8a] text-white py-2.5 rounded-xl text-[11px] font-black uppercase flex items-center justify-center"><i class="ph-bold ph-list-numbers mr-1.5 text-sm"></i> Input Nilai</button>
+                                            <button @click="openTugasModal(sub)" class="p-2.5 bg-slate-100 text-slate-600 rounded-xl"><i class="ph-bold ph-pencil-simple text-base"></i></button>
+                                            <button @click="confirmDelete('Tugas', sub.id, sub.judul)" class="p-2.5 bg-red-50 text-red-600 rounded-xl"><i class="ph-bold ph-trash text-base"></i></button>
+                                        </div>
+                                    </div>
+                                </template>
+                                <div x-show="!getFilteredTugas(true).length" class="p-8 text-center text-slate-400 italic">Tidak ada tugas yang sesuai filter.</div>
+                            </div>
+                            <div class="hidden md:block overflow-x-auto">
                                 <table class="w-full text-left">
                                     <thead class="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-widest border-b border-slate-100">
                                         <tr><th class="px-6 py-4">Kelas Target</th><th class="px-6 py-4">Mapel & Judul Penugasan</th><th class="px-6 py-4">Batas Waktu</th><th class="px-6 py-4 text-center">Progres</th><th class="px-6 py-4 text-center">Rekap Nilai Siswa</th><th class="px-6 py-4 text-center">Aksi Tugas</th></tr>
@@ -2819,16 +3432,18 @@
                             </div>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Admin Monitoring Berkas -->
-                    <div x-show="activeTab === 'admin_berkas'" style="display: none;">
+                    <template x-if="activeTab === 'admin_berkas'">
+                    <div>
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
                             <div class="p-6 bg-slate-50/50 border-b border-slate-100 flex justify-between items-center flex-wrap gap-3">
                                 <div><h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Pantau Perangkat Mengajar Guru</h3></div>
                                 <div class="flex flex-wrap items-center gap-2">
                                     <div class="relative w-44">
                                         <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-                                        <input type="text" x-model="berkasSearch" placeholder="Cari guru / kelas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
+                                        <input type="text" x-model.debounce.150ms="berkasSearch" placeholder="Cari guru / kelas..." class="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none">
                                     </div>
                                     <select x-model="adminFilterMapelBerkas" class="px-3 py-2 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-white focus:ring-2 focus:ring-[#1e3a8a]/20">
                                         <option value="Semua">Semua Mapel</option>
@@ -2841,7 +3456,36 @@
                                     </select>
                                 </div>
                             </div>
-                            <div class="overflow-x-auto">
+                            <!-- Mobile Cards Pantau Perangkat Guru -->
+                            <div class="md:hidden divide-y divide-slate-100">
+                                <template x-for="r in getAdminMonitoringBerkas()" :key="'mb-' + r.guru + r.mapel + r.kelas">
+                                    <div class="p-4 space-y-3">
+                                        <div class="flex items-start justify-between gap-2">
+                                            <div class="min-w-0">
+                                                <div class="font-black text-slate-800 text-sm truncate" x-text="r.guru"></div>
+                                                <div class="text-[11px] font-bold text-slate-600" x-text="r.mapel"></div>
+                                                <div class="text-[9px] text-slate-400 mt-0.5" x-text="'KLS ' + r.kelas + (r.waktuUpdate ? ' • ' + r.waktuUpdate : ' • Belum update')"></div>
+                                            </div>
+                                            <button x-show="r.id" @click="confirmDelete('BerkasGuru', r.id, r.guru + ' - ' + r.mapel)" class="p-2 bg-red-50 text-red-500 rounded-xl shrink-0"><i class="ph-bold ph-trash"></i></button>
+                                        </div>
+                                        <div class="grid grid-cols-3 gap-2 text-center">
+                                            <button type="button" :disabled="!r.modulAjar" @click="r.modulAjar && openFileLink(r.modulAjar, 'Modul_Ajar')" class="p-2 rounded-xl text-[10px] font-bold" :class="r.modulAjar ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-500 opacity-80'">
+                                                <div class="text-[8px] uppercase opacity-75">Modul</div>
+                                                <div x-text="r.modulAjar ? 'Buka' : 'Belum'"></div>
+                                            </button>
+                                            <button type="button" :disabled="!r.prosem" @click="r.prosem && openFileLink(r.prosem, 'Prosem')" class="p-2 rounded-xl text-[10px] font-bold" :class="r.prosem ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-500 opacity-80'">
+                                                <div class="text-[8px] uppercase opacity-75">Prosem</div>
+                                                <div x-text="r.prosem ? 'Buka' : 'Belum'"></div>
+                                            </button>
+                                            <button type="button" :disabled="!r.prota" @click="r.prota && openFileLink(r.prota, 'Prota')" class="p-2 rounded-xl text-[10px] font-bold" :class="r.prota ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-500 opacity-80'">
+                                                <div class="text-[8px] uppercase opacity-75">Prota</div>
+                                                <div x-text="r.prota ? 'Buka' : 'Belum'"></div>
+                                            </button>
+                                        </div>
+                                    </div>
+                                </template>
+                            </div>
+                            <div class="hidden md:block overflow-x-auto">
                                 <table class="w-full text-left border-collapse">
                                     <thead class="bg-slate-50 text-slate-400 text-[10px] font-black uppercase tracking-widest border-b border-slate-100">
                                         <tr><th class="px-6 py-4">Guru Pengampu</th><th class="px-6 py-4">Mata Pelajaran & Kelas</th><th class="px-6 py-4 text-center">Modul Ajar</th><th class="px-6 py-4 text-center">Prosem</th><th class="px-6 py-4 text-center">Prota</th></tr>
@@ -2866,9 +3510,11 @@
                             </div>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Admin Settings (Vercel + Firebase Edition) -->
-                    <div x-show="activeTab === 'admin_settings'" style="display: none;">
+                    <template x-if="activeTab === 'admin_settings'">
+                    <div>
                         <div class="bg-white rounded-3xl shadow-sm border border-slate-200 p-6 md:p-10 max-w-2xl mx-auto mt-4">
                             <div class="flex items-center justify-between mb-6 pb-5 border-b border-slate-100 flex-wrap gap-3">
                                 <div class="flex items-center">
@@ -2950,28 +3596,33 @@
                             </form>
                         </div>
                     </div>
+                    </template>
 
                     <!-- Chat Realtime SSE -->
-                    <div x-show="activeTab === 'chat'" style="display: none;" class="h-full flex flex-col md:flex-row gap-5">
-                        <div :class="activeChatUser ? 'hidden md:flex' : 'flex'" class="w-full md:w-1/3 lg:w-1/4 bg-white rounded-3xl shadow-sm border border-slate-200 flex-col overflow-hidden h-[calc(100vh-120px)] md:h-[calc(100vh-140px)] shrink-0">
+                    <template x-if="activeTab === 'chat'">
+                    <div class="h-full flex flex-col md:flex-row gap-3 md:gap-5">
+                        <div :class="activeChatUser ? 'hidden md:flex' : 'flex'" class="w-full md:w-1/3 lg:w-1/4 bg-white rounded-2xl md:rounded-3xl shadow-sm border border-slate-200 flex-col overflow-hidden h-chat-panel shrink-0">
                             <div class="p-5 border-b border-slate-100 bg-slate-50/50">
                                 <div class="flex items-center justify-between mb-3"><h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Pesan Realtime</h3><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span></div>
-                                <div class="relative"><i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400"></i><input type="text" x-model="chatSearch" placeholder="Cari pengguna..." class="w-full pl-9 pr-4 py-2.5 text-xs border border-slate-200 rounded-xl outline-none bg-white"></div>
+                                <div class="relative"><i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400"></i><input type="text" x-model.debounce.150ms="chatSearch" placeholder="Cari pengguna..." class="w-full pl-9 pr-4 py-2.5 text-xs border border-slate-200 rounded-xl outline-none bg-white"></div>
                             </div>
                             <div class="flex-1 overflow-y-auto custom-scrollbar divide-y divide-slate-50">
                                 <template x-for="u in getChatUsers()" :key="u.id">
                                     <div @click="openChat(u)" class="p-4 flex items-center cursor-pointer hover:bg-blue-50/50" :class="activeChatUser?.id === u.id ? 'bg-blue-50/80 border-l-4 border-[#1e3a8a]' : 'border-l-4 border-transparent'">
-                                        <div class="relative"><div class="w-10 h-10 rounded-full bg-slate-100 text-slate-500 border border-slate-200 flex items-center justify-center font-black text-sm uppercase shrink-0" x-text="u.nama.charAt(0)"></div><span x-show="u.unread > 0" class="absolute -top-1 -right-1 bg-red-500 text-white text-[9px] font-black w-4 h-4 flex items-center justify-center rounded-full shadow-sm" x-text="u.unread"></span></div>
+                                        <div class="relative"><div class="w-10 h-10 rounded-full bg-slate-100 text-slate-500 border border-slate-200 flex items-center justify-center font-black text-sm uppercase shrink-0" x-text="(u.nama||'U').charAt(0)"></div><span x-show="u.unread > 0" class="absolute -top-1 -right-1 bg-red-500 text-white text-[9px] font-black w-4 h-4 flex items-center justify-center rounded-full shadow-sm" x-text="u.unread"></span></div>
                                         <div class="ml-3 flex-1 overflow-hidden">
                                             <div class="flex justify-between items-center mb-0.5"><h4 class="text-xs font-bold text-slate-800 truncate" x-text="u.nama"></h4><span class="text-[9px] font-bold text-slate-400" x-text="u.lastMsg ? new Date(u.lastMsg.waktu).toLocaleTimeString('id-ID', {hour: '2-digit', minute:'2-digit'}) : ''"></span></div>
                                             <p class="text-[10px] text-slate-500 truncate font-medium" :class="u.unread > 0 ? 'text-[#1e3a8a] font-bold' : ''" x-text="u.lastMsg ? (parseChatMessage(u.lastMsg.pesan).isFile ? '📎 Mengirim lampiran' : u.lastMsg.pesan) : 'Belum ada percakapan'"></p>
                                         </div>
                                     </div>
                                 </template>
+                                <div x-show="!chatSearch && ((data.adminUsers || []).length - 1) > chatContactLimit" class="p-3 text-center">
+                                    <button type="button" @click="chatContactLimit += 60" class="text-[10px] font-black text-[#1e3a8a] uppercase tracking-wider px-3 py-1.5 bg-blue-50 rounded-lg hover:bg-blue-100">Tampilkan Lebih Banyak</button>
+                                </div>
                             </div>
                         </div>
 
-                        <div :class="activeChatUser ? 'flex' : 'hidden md:flex'" class="flex-1 bg-white rounded-3xl shadow-sm border border-slate-200 flex-col overflow-hidden h-[calc(100vh-120px)] md:h-[calc(100vh-140px)]">
+                        <div :class="activeChatUser ? 'flex' : 'hidden md:flex'" class="flex-1 bg-white rounded-2xl md:rounded-3xl shadow-sm border border-slate-200 flex-col overflow-hidden h-chat-active">
                             <template x-if="!activeChatUser">
                                 <div class="flex-1 flex flex-col items-center justify-center text-center p-8 bg-slate-50/30">
                                     <div class="w-20 h-20 bg-blue-50 text-[#1e3a8a] rounded-full flex items-center justify-center mb-4"><i class="ph-fill ph-chats-teardrop text-4xl"></i></div>
@@ -2993,7 +3644,7 @@
                                     </div>
 
                                     <div id="chatContainer" class="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-50/30 custom-scrollbar">
-                                        <template x-for="p in (data.pesan || []).filter(msg => (String(msg.pengirimId) === String(getMyId()) && String(msg.penerimaId) === String(activeChatUser.id)) || (String(msg.pengirimId) === String(activeChatUser.id) && String(msg.penerimaId) === String(getMyId()))).sort((a,b) => new Date(a.waktu) - new Date(b.waktu))" :key="p.id">
+                                        <template x-for="p in getActiveChatMessages()" :key="p.id">
                                             <div class="flex w-full group" :class="String(p.pengirimId) === String(getMyId()) ? 'justify-end' : 'justify-start'">
                                                 <div class="max-w-[75%] relative flex flex-col" :class="String(p.pengirimId) === String(getMyId()) ? 'items-end' : 'items-start'">
                                                     <div class="absolute top-1/2 -translate-y-1/2 flex space-x-1 opacity-100 md:opacity-0 group-hover:opacity-100 transition-opacity z-10" :class="String(p.pengirimId) === String(getMyId()) ? '-left-8' : '-right-8'">
@@ -3004,7 +3655,7 @@
                                                         <template x-if="parseChatMessage(p.pesan).isFile">
                                                             <div class="flex flex-col space-y-2">
                                                                 <template x-if="parseChatMessage(p.pesan).mime.startsWith('image/') && parseChatMessage(p.pesan).url.startsWith('http')">
-                                                                    <a :href="parseChatMessage(p.pesan).url" target="_blank" class="block max-w-full md:max-w-xs overflow-hidden rounded-lg border border-white/20"><img :src="parseChatMessage(p.pesan).url" class="w-full h-auto object-cover bg-white" alt="Image"></a>
+                                                                    <a :href="parseChatMessage(p.pesan).url" target="_blank" class="block max-w-full md:max-w-xs overflow-hidden rounded-lg border border-white/20"><img :src="parseChatMessage(p.pesan).url" loading="lazy" decoding="async" class="w-full h-auto object-cover bg-white" alt="Image"></a>
                                                                 </template>
                                                                 <button type="button" @click="openFileLink(parseChatMessage(p.pesan).url, parseChatMessage(p.pesan).name)" class="flex items-center space-x-2 hover:opacity-80 transition-opacity rounded-lg p-2 text-left" :class="String(p.pengirimId) === String(getMyId()) ? 'bg-black/10' : 'bg-slate-100'" :title="parseChatMessage(p.pesan).name">
                                                                     <div class="w-8 h-8 rounded-full flex items-center justify-center shrink-0" :class="String(p.pengirimId) === String(getMyId()) ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'"><i class="ph-bold text-lg" :class="parseChatMessage(p.pesan).mime.startsWith('image/') ? 'ph-image' : 'ph-file'"></i></div>
@@ -3034,8 +3685,30 @@
                             </template>
                         </div>
                     </div>
+                    </template>
                 </div>
             </main>
+
+            <!-- Mobile Bottom Navigation Bar (1-Thumb App Experience) -->
+            <nav x-show="!(activeTab === 'chat' && activeChatUser)" class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] pb-safe">
+                <div class="grid grid-cols-5 h-16">
+                    <template x-for="nav in getMobileBottomNav()" :key="nav.id">
+                        <button type="button"
+                            @click="nav.id === '__more__' ? (mobileMenuOpen = true) : setActiveTab(nav.id)"
+                            :class="activeTab === nav.id ? 'text-[#1e3a8a]' : 'text-slate-400'"
+                            class="relative flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-transform">
+                            <span x-show="activeTab === nav.id" class="absolute top-0 w-8 h-0.5 bg-[#1e3a8a] rounded-full"></span>
+                            <div class="relative">
+                                <i :class="nav.icon" class="text-[21px]"></i>
+                                <span x-show="nav.id === 'chat' && getUnreadTotal() > 0"
+                                    class="absolute -top-1 -right-2 bg-red-500 text-white text-[8px] font-black min-w-[15px] h-[15px] px-1 flex items-center justify-center rounded-full"
+                                    x-text="getUnreadTotal() > 99 ? '99+' : getUnreadTotal()"></span>
+                            </div>
+                            <span class="text-[9px] font-black tracking-wide truncate max-w-[64px]" x-text="nav.label"></span>
+                        </button>
+                    </template>
+                </div>
+            </nav>
         </div>
     </div>
     
@@ -3048,8 +3721,9 @@
         </div>
     </div>
 
-    <div x-show="showNilaiModal" class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-6 md:p-8 w-full max-w-xl m-4 border border-slate-100 flex flex-col max-h-[85vh]">
+    <template x-if="showNilaiModal">
+    <div class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm">
+        <div class="bg-white rounded-3xl shadow-2xl p-5 sm:p-8 w-full max-w-xl m-3 sm:m-4 border border-slate-100 flex flex-col max-h-[90dvh]">
             <div class="flex justify-between items-start mb-4 border-b border-slate-100 pb-4">
                 <div>
                     <h3 class="text-[13px] font-black text-slate-800 uppercase tracking-widest" x-text="'Input Nilai: ' + (activeTaskForGrading ? activeTaskForGrading.judul : '')"></h3>
@@ -3082,9 +3756,10 @@
             <div class="pt-4 border-t border-slate-100 flex justify-end space-x-3"><button @click="showNilaiModal = false" class="py-3 px-6 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase">Batal</button><button @click="saveNilai()" class="bg-[#1e3a8a] hover:bg-[#1e40af] text-white px-8 py-3 rounded-xl text-[11px] font-black uppercase">Simpan Semua Nilai</button></div>
         </div>
     </div>
+    </template>
     
     <div x-show="showDetailMateriModal" class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-md m-4 border border-slate-100 relative" @click.away="showDetailMateriModal = false">
+        <div class="bg-white rounded-3xl shadow-2xl p-5 sm:p-8 w-full max-w-md m-3 sm:m-4 border border-slate-100 relative max-h-[90dvh] overflow-y-auto custom-scrollbar" @click.away="showDetailMateriModal = false">
             <button @click="showDetailMateriModal = false" class="absolute top-5 right-5 text-slate-400 hover:text-red-500"><i class="ph-bold ph-x text-xl"></i></button>
             <template x-if="selectedMateri">
                 <div>
@@ -3131,7 +3806,7 @@
 
     <!-- Modal Change Password, Logout, Info -->
     <div x-show="showChangePasswordModal" class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-sm m-4 border border-slate-100">
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-sm m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
             <div class="flex items-center mb-6"><i class="ph-bold ph-lock-key text-2xl text-[#1e3a8a] mr-3"></i><h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Ganti Password</h3></div>
             <form @submit.prevent="submitChangePassword()" class="space-y-4">
                 <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Password Lama</label><input type="password" x-model="changePasswordForm.passwordLama" required placeholder="Masukkan password saat ini" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"></div>
@@ -3144,7 +3819,7 @@
 
     <!-- Modal Restore Backup JSON -->
     <div x-show="showRestoreModal" class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-md m-4 border border-slate-100">
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-md m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
             <div class="flex items-center mb-4">
                 <div class="w-10 h-10 bg-amber-50 text-amber-600 rounded-full flex items-center justify-center mr-3"><i class="ph-bold ph-warning-circle text-xl"></i></div>
                 <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Restore Database JSON</h3>
@@ -3186,7 +3861,7 @@
 
     <!-- Modal Upload Jawaban Tugas -->
     <div x-show="showUploadTugasModal" class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-sm m-4 border border-slate-100">
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-sm m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
             <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-1">Upload Jawaban Tugas</h3>
             <p x-show="uploadTugasForm.tugasJudul" class="text-[11px] font-bold text-[#1e3a8a] mb-5 truncate" x-text="uploadTugasForm.tugasJudul"></p>
             <form @submit.prevent="processUploadTugas()" class="space-y-4">
@@ -3226,7 +3901,7 @@
 
     <!-- Modals Impor Excel Admin -->
     <div x-show="showUploadModal" class="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-sm m-4 border border-slate-100">
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-sm m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
             <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-6">Impor Database Siswa</h3>
             <form @submit.prevent="processUpload()" class="space-y-6">
                 <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Target Kelas</label><select x-model="uploadForm.kelas" class="w-full px-5 py-3 text-xs border border-slate-200 rounded-xl outline-none bg-slate-50 font-bold"><template x-for="k in data.adminKelas || []" :key="k.id"><option :value="k.namaKelas" x-text="k.namaKelas"></option></template></select></div>
@@ -3243,7 +3918,7 @@
     </div>
 
     <div x-show="showUploadUserModal" class="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-sm m-4 border border-slate-100">
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-sm m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
             <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-6">Impor Data Pengguna</h3>
             <form @submit.prevent="processUserUpload()" class="space-y-6">
                 <div>
@@ -3298,7 +3973,7 @@
     </div>
 
     <div x-show="showKelasModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-sm m-4 border border-slate-100">
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-sm m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
             <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-6" x-text="kelasForm.isEdit ? 'Ubah Info Kelas' : 'Tambah Kelas Baru'"></h3>
             <form @submit.prevent="saveRecord('Kelas', kelasForm, () => { showKelasModal = false })" class="space-y-4">
                 <div>
@@ -3351,7 +4026,7 @@
     </div>
 
     <div x-show="showUserModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-md m-4 border border-slate-100">
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-md m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
             <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-6" x-text="userForm.isEdit ? 'Ubah Pengguna' : 'Daftar Pengguna'"></h3>
             <form @submit.prevent="saveRecord('Pengguna', userForm, () => { showUserModal = false })" class="space-y-4">
                 <div class="grid grid-cols-2 gap-4">
