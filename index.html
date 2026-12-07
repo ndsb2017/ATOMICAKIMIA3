@@ -23,9 +23,13 @@
 
     <script>
         // =================================================================
-        // KONFIGURASI API CLIENT (VERCEL SERVERLESS + FIREBASE AMAN)
-        // Kredensial Firebase hanya disimpan di Environment Variable Vercel
+        // KONFIGURASI FIREBASE REALTIME DATABASE (MODE 1-FILE STANDALONE)
+        // Berjalan langsung di Vercel, GitHub Pages, atau lokal tanpa folder api/
         // =================================================================
+        const FB_URL = "https://aplikasi-1-8a145-default-rtdb.asia-southeast1.firebasedatabase.app";
+        const FB_SECRET = "8Wxr1GKnN4LCvJnf87BgJtRmMI7cl0612iHWNXlF";
+        const SESSION_STORAGE_KEY = "lms_atomica_session_v2";
+
         const DEFAULT_MAPEL_LIST = [
             "Bahasa Indonesia", "Bahasa Inggris", "Bahasa Inggris Tingkat Lanjut",
             "Biologi", "Ekonomi", "Fisika", "Geografi", "Informatika", "Kimia",
@@ -35,46 +39,593 @@
         ];
         const DEFAULT_KELAS_LIST = ['X.1','X.2','X.3','X.4','XI.1','XI.2','XI.3','XI.4','XII.1','XII.2','XII.3','XII.4'];
 
+        const fbApi = {
+            url(path = '') {
+                const clean = path ? String(path).replace(/^\/+/, '').replace(/\/+$/, '') : '';
+                return `${FB_URL}/${clean}.json?auth=${encodeURIComponent(FB_SECRET)}`;
+            },
+            async fetchRetry(path, opts = {}, timeoutMs = 30000, maxRetries = 2) {
+                let lastErr = null;
+                for (let attempt = 0; attempt <= maxRetries; attempt++) {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), timeoutMs);
+                    try {
+                        const res = await fetch(this.url(path), { ...opts, signal: controller.signal });
+                        clearTimeout(timer);
+                        if ((res.status >= 500 || res.status === 429) && attempt < maxRetries) {
+                            await new Promise(r => setTimeout(r, 900 * (attempt + 1)));
+                            continue;
+                        }
+                        if (!res.ok) throw new Error(`Firebase HTTP ${res.status}: Gagal memproses permintaan.`);
+                        if (opts.method === 'DELETE') return true;
+                        return await res.json();
+                    } catch (err) {
+                        clearTimeout(timer);
+                        lastErr = err.name === 'AbortError'
+                            ? new Error('Koneksi ke server database melambat (timeout). Silakan coba lagi.')
+                            : err;
+                        if (attempt < maxRetries) {
+                            await new Promise(r => setTimeout(r, 900 * (attempt + 1)));
+                            continue;
+                        }
+                    }
+                }
+                throw lastErr || new Error('Gagal terhubung ke Firebase.');
+            },
+            get(path = '') { return this.fetchRetry(path, { method: 'GET' }); },
+            put(path, data, timeoutMs = 30000) {
+                return this.fetchRetry(path, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                }, timeoutMs);
+            },
+            patch(path, data, timeoutMs = 30000) {
+                return this.fetchRetry(path, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                }, timeoutMs);
+            },
+            delete(path) { return this.fetchRetry(path, { method: 'DELETE' }); }
+        };
+
+        // Helper Password Hash PBKDF2-SHA256 di Browser (kompatibel dengan plain-text lama & hash pbkdf2$)
+        const pwdHelper = {
+            isHashed(val) { return typeof val === 'string' && val.startsWith('pbkdf2$'); },
+            toHex(buf) { return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join(''); },
+            async derivePbkdf2Hex(plain, salt, iterations) {
+                if (!window.crypto || !window.crypto.subtle) return null;
+                const enc = new TextEncoder();
+                const keyMat = await crypto.subtle.importKey('raw', enc.encode(String(plain)), 'PBKDF2', false, ['deriveBits']);
+                const bits = await crypto.subtle.deriveBits(
+                    { name: 'PBKDF2', salt: enc.encode(String(salt)), iterations: Number(iterations), hash: 'SHA-256' },
+                    keyMat,
+                    256
+                );
+                return this.toHex(bits);
+            },
+            async hash(plain) {
+                if (!window.crypto || !window.crypto.subtle) return String(plain);
+                const saltBytes = new Uint8Array(16);
+                crypto.getRandomValues(saltBytes);
+                const salt = this.toHex(saltBytes);
+                const iterations = 100000;
+                const hex = await this.derivePbkdf2Hex(plain, salt, iterations);
+                return hex ? `pbkdf2$${iterations}$${salt}$${hex}` : String(plain);
+            },
+            async verify(plain, stored) {
+                if (stored === undefined || stored === null) return false;
+                const s = String(stored);
+                const p = String(plain);
+                if (this.isHashed(s)) {
+                    const parts = s.split('$');
+                    if (parts.length !== 4) return false;
+                    const derived = await this.derivePbkdf2Hex(p, parts[2], Number(parts[1]));
+                    return Boolean(derived && derived === parts[3]);
+                }
+                return p === s;
+            }
+        };
+
+        const dbHelpers = {
+            allowedCollections: new Set(['Pengguna', 'Materi', 'Tugas', 'Kelas', 'Jadwal', 'Informasi', 'Pesan', 'BerkasGuru', 'Pengaturan', 'Files']),
+            parseMap(val) {
+                if (!val) return {};
+                if (typeof val === 'object' && !Array.isArray(val)) return { ...val };
+                if (typeof val === 'string') {
+                    try { const p = JSON.parse(val); if (p && typeof p === 'object' && !Array.isArray(p)) return p; } catch {}
+                }
+                return {};
+            },
+            mergedGrades(t) { return { ...this.parseMap(t?.nilai), ...this.parseMap(t?.nilaiMap) }; },
+            mergedSubs(t) { return { ...this.parseMap(t?.pengumpulan), ...this.parseMap(t?.pengumpulanMap) }; },
+            kelasMatch(targetStr, kelasVal) {
+                const arr = String(targetStr || 'Semua').split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+                if (!arr.length || arr.includes('SEMUA')) return true;
+                const k = String(kelasVal || '').trim().toUpperCase();
+                return Boolean(k) && arr.includes(k);
+            },
+            todayWibYmd() {
+                try {
+                    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+                    const y = parts.find(p => p.type === 'year')?.value;
+                    const m = parts.find(p => p.type === 'month')?.value;
+                    const d = parts.find(p => p.type === 'day')?.value;
+                    if (y && m && d) return `${y}-${m}-${d}`;
+                } catch {}
+                return new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+            },
+            isExpiredWib(deadlineStr) {
+                if (!deadlineStr) return false;
+                const m = String(deadlineStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+                if (m) return this.todayWibYmd() > `${m[1]}-${m[2]}-${m[3]}`;
+                return false;
+            },
+            extractFbFileIds(val, found = new Set()) {
+                if (!val) return found;
+                if (typeof val === 'string') {
+                    const rx = /fbfile:\/\/([A-Za-z0-9_-]+)/g;
+                    let m;
+                    while ((m = rx.exec(val)) !== null) found.add(m[1]);
+                    return found;
+                }
+                if (Array.isArray(val)) val.forEach(v => this.extractFbFileIds(v, found));
+                else if (typeof val === 'object') Object.values(val).forEach(v => this.extractFbFileIds(v, found));
+                return found;
+            },
+            async cleanupOrphanFiles(recordObj) {
+                const ids = Array.from(this.extractFbFileIds(recordObj));
+                if (!ids.length) return;
+                const patch = {};
+                ids.forEach(id => { patch[id] = null; });
+                try { await fbApi.patch('Files', patch); } catch {}
+            },
+            getSavedSession() {
+                try {
+                    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+                    return raw ? JSON.parse(raw) : null;
+                } catch { return null; }
+            },
+            saveSession(user) {
+                try {
+                    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({
+                        id: String(user.id),
+                        role: String(user.role || 'siswa').toLowerCase(),
+                        nama: String(user.nama || ''),
+                        username: String(user.username || ''),
+                        info: String(user.info || ''),
+                        savedAt: Date.now()
+                    }));
+                } catch {}
+            },
+            clearSession() {
+                try { localStorage.removeItem(SESSION_STORAGE_KEY); } catch {}
+            },
+            sanitizeUser(u, viewerRole) {
+                if (!u || typeof u !== 'object') return null;
+                const out = { id: u.id, nama: u.nama || '', role: u.role || 'Siswa', info: u.info || '', status: u.status || 'Aktif' };
+                if (viewerRole === 'admin' || viewerRole === 'guru') out.username = u.username || '';
+                return out;
+            }
+        };
+
         const apiClient = {
-            async request(endpoint, method = 'GET', body = undefined) {
-                const opts = {
-                    method,
-                    credentials: 'same-origin',
-                    headers: {}
-                };
-                if (body !== undefined) {
-                    opts.headers['Content-Type'] = 'application/json';
-                    opts.body = JSON.stringify(body);
+            currentUser: null,
+
+            async authGet() {
+                const saved = dbHelpers.getSavedSession();
+                if (!saved || !saved.id) return { authenticated: false };
+                try {
+                    const user = await fbApi.get(`Pengguna/${encodeURIComponent(saved.id)}`);
+                    if (!user || String(user.status || '').trim().toLowerCase() !== 'aktif') {
+                        dbHelpers.clearSession();
+                        this.currentUser = null;
+                        return { authenticated: false };
+                    }
+                    const profile = {
+                        id: String(user.id),
+                        username: String(user.username || ''),
+                        nama: String(user.nama || ''),
+                        role: String(user.role || 'siswa').toLowerCase(),
+                        info: String(user.info || ''),
+                        status: user.status
+                    };
+                    this.currentUser = profile;
+                    dbHelpers.saveSession(profile);
+                    return { authenticated: true, user: profile };
+                } catch {
+                    return { authenticated: false };
                 }
-                const res = await fetch(endpoint, opts);
-                let data = null;
-                const ct = res.headers.get('content-type') || '';
-                if (ct.includes('application/json')) {
-                    data = await res.json().catch(() => null);
-                } else {
-                    const txt = await res.text().catch(() => '');
-                    if (!res.ok) throw new Error(`HTTP ${res.status}: Endpoint API tidak merespons JSON. Pastikan aplikasi dijalankan di Vercel.`);
-                    return txt;
+            },
+
+            async authPost(body = {}) {
+                const action = body.action || 'login';
+                if (action === 'login') {
+                    const uname = String(body.username || '').trim().toLowerCase();
+                    const pwd = String(body.password || '');
+                    if (!uname || !pwd) throw new Error('Username dan password wajib diisi.');
+
+                    let usersObj = await fbApi.get('Pengguna');
+                    if (!usersObj) {
+                        const defaultAdmin = {
+                            id: 'U-001',
+                            username: 'admin',
+                            password: await pwdHelper.hash('admin123'),
+                            nama: 'Admin Utama',
+                            role: 'Admin',
+                            info: 'Sistem',
+                            status: 'Aktif'
+                        };
+                        await fbApi.put('Pengguna/U-001', defaultAdmin);
+                        usersObj = { 'U-001': defaultAdmin };
+                    }
+                    const users = Object.values(usersObj || {}).filter(Boolean);
+                    const user = users.find(u => String(u.username || '').trim().toLowerCase() === uname);
+                    const ok = user ? await pwdHelper.verify(pwd, user.password) : false;
+                    if (!user || !ok) throw new Error('Username atau Password salah.');
+                    if (String(user.status || '').trim().toLowerCase() !== 'aktif') throw new Error('Akun Anda sedang nonaktif. Hubungi Admin.');
+
+                    const profile = {
+                        id: String(user.id),
+                        username: String(user.username || ''),
+                        nama: String(user.nama || ''),
+                        role: String(user.role || 'siswa').toLowerCase(),
+                        info: String(user.info || ''),
+                        status: user.status
+                    };
+                    this.currentUser = profile;
+                    dbHelpers.saveSession(profile);
+                    return { authenticated: true, user: profile };
                 }
-                if (!res.ok) {
-                    const err = new Error((data && data.error) || `HTTP ${res.status}: Permintaan gagal.`);
-                    err.status = res.status;
-                    throw err;
+
+                if (action === 'change_password') {
+                    const me = this.currentUser || dbHelpers.getSavedSession();
+                    if (!me || !me.id) throw Object.assign(new Error('Sesi berakhir.'), { status: 401 });
+                    const newPass = String(body.passwordBaru || '');
+                    if (newPass.length < 6) throw new Error('Password baru minimal 6 karakter.');
+                    const user = await fbApi.get(`Pengguna/${encodeURIComponent(me.id)}`);
+                    if (!user) throw new Error('Pengguna tidak ditemukan.');
+                    if (body.passwordLama) {
+                        const matchOld = await pwdHelper.verify(body.passwordLama, user.password);
+                        if (!matchOld) throw new Error('Password lama tidak sesuai.');
+                    }
+                    const hashed = await pwdHelper.hash(newPass);
+                    await fbApi.patch(`Pengguna/${encodeURIComponent(me.id)}`, { password: hashed });
+                    return { success: true };
                 }
-                return data;
+                throw new Error('Aksi autentikasi tidak dikenal.');
             },
-            authGet() { return this.request('/api/auth', 'GET'); },
-            authPost(body) { return this.request('/api/auth', 'POST', body); },
-            authLogout() { return this.request('/api/auth', 'DELETE'); },
-            dbGet(action, params = {}) {
-                const q = new URLSearchParams({ action, ...params }).toString();
-                return this.request(`/api/db?${q}`, 'GET');
+
+            async authLogout() {
+                this.currentUser = null;
+                dbHelpers.clearSession();
+                return { success: true };
             },
-            dbPost(action, body = {}) {
-                return this.request(`/api/db?action=${encodeURIComponent(action)}`, 'POST', body);
+
+            async dbGet(action, params = {}) {
+                if (action === 'public_settings') {
+                    const s = await fbApi.get('Pengaturan');
+                    return s || {};
+                }
+                const me = this.currentUser || dbHelpers.getSavedSession();
+                if (!me || !me.id) throw Object.assign(new Error('Sesi tidak aktif.'), { status: 401 });
+
+                if (action === 'bootstrap') {
+                    const [dbPengguna, dbMateri, dbTugas, dbKelas, dbJadwal, dbInformasi, dbPesan, dbBerkasGuru, dbPengaturan] = await Promise.all([
+                        fbApi.get('Pengguna'),
+                        fbApi.get('Materi'),
+                        fbApi.get('Tugas'),
+                        fbApi.get('Kelas'),
+                        fbApi.get('Jadwal'),
+                        fbApi.get('Informasi'),
+                        fbApi.get('Pesan'),
+                        fbApi.get('BerkasGuru'),
+                        fbApi.get('Pengaturan')
+                    ]);
+                    const toArray = (obj) => obj ? Object.values(obj).filter(Boolean) : [];
+                    const users = toArray(dbPengguna).map(u => dbHelpers.sanitizeUser(u, me.role)).filter(Boolean);
+                    let materi = toArray(dbMateri);
+                    let tugas = toArray(dbTugas);
+                    const kelas = toArray(dbKelas);
+                    let jadwal = toArray(dbJadwal);
+                    let informasi = toArray(dbInformasi).sort((a, b) => (Number(a.orderIndex) || 0) - (Number(b.orderIndex) || 0));
+                    const berkasGuru = me.role === 'siswa' ? [] : toArray(dbBerkasGuru);
+                    const pesan = toArray(dbPesan).filter(p => String(p.pengirimId) === me.id || String(p.penerimaId) === me.id);
+
+                    if (me.role === 'siswa') {
+                        materi = materi.filter(m => dbHelpers.kelasMatch(m.kelasTarget, me.info));
+                        tugas = tugas.filter(t => dbHelpers.kelasMatch(t.kelasTarget, me.info)).map(t => {
+                            const g = dbHelpers.mergedGrades(t);
+                            const s = dbHelpers.mergedSubs(t);
+                            return {
+                                ...t,
+                                nilai: null,
+                                pengumpulan: null,
+                                nilaiMap: g[me.id] !== undefined ? { [me.id]: g[me.id] } : {},
+                                pengumpulanMap: s[me.id] ? { [me.id]: s[me.id] } : {}
+                            };
+                        });
+                        jadwal = jadwal.filter(j => dbHelpers.kelasMatch(j.kelasTarget, me.info));
+                        informasi = informasi.filter(i => dbHelpers.kelasMatch(i.kelasTarget, me.info));
+                    } else {
+                        tugas = tugas.map(t => ({
+                            ...t,
+                            nilaiMap: dbHelpers.mergedGrades(t),
+                            pengumpulanMap: dbHelpers.mergedSubs(t)
+                        }));
+                    }
+                    return { users, materi, tugas, kelas, jadwal, informasi, pesan, berkasGuru, settings: dbPengaturan || {} };
+                }
+
+                if (action === 'messages') {
+                    const dbPesan = await fbApi.get('Pesan');
+                    const pesan = (dbPesan ? Object.values(dbPesan).filter(Boolean) : []).filter(p =>
+                        String(p.pengirimId) === me.id || String(p.penerimaId) === me.id
+                    );
+                    return { pesan };
+                }
+
+                if (action === 'file') {
+                    return await fbApi.get(`Files/${encodeURIComponent(params.id || '')}`);
+                }
+
+                if (action === 'backup') {
+                    if (me.role !== 'admin') throw new Error('Hanya Admin yang dapat melakukan backup.');
+                    return (await fbApi.get('')) || {};
+                }
+                throw new Error('Action GET tidak dikenal.');
             },
+
+            async dbPost(action, body = {}) {
+                const me = this.currentUser || dbHelpers.getSavedSession();
+                if (!me || !me.id) throw Object.assign(new Error('Sesi tidak aktif.'), { status: 401 });
+
+                if (action === 'upload_file') {
+                    const dataUrl = String(body.data || '');
+                    if (!dataUrl.startsWith('data:')) throw new Error('Data file tidak valid.');
+                    if (dataUrl.length > 5.8 * 1024 * 1024) throw new Error('Ukuran file melebihi batas 4MB untuk penyimpanan langsung.');
+                    const fileId = 'F' + Date.now() + Math.floor(Math.random() * 1000);
+                    await fbApi.put(`Files/${fileId}`, {
+                        id: fileId,
+                        name: String(body.name || 'dokumen').slice(0, 180),
+                        mimeType: String(body.mimeType || 'application/octet-stream').slice(0, 100),
+                        data: dataUrl,
+                        uploadedBy: me.id,
+                        uploadedAt: new Date().toISOString()
+                    }, 45000);
+                    return { success: true, url: `fbfile://${fileId}`, id: fileId };
+                }
+
+                if (action === 'submit_task') {
+                    const tugasId = String(body.tugasId || '');
+                    const tugas = await fbApi.get(`Tugas/${encodeURIComponent(tugasId)}`);
+                    if (!tugas) throw new Error('Tugas tidak ditemukan.');
+                    if (me.role === 'siswa') {
+                        if (tugas.deadline && dbHelpers.isExpiredWib(tugas.deadline)) {
+                            throw new Error(`Batas waktu pengumpulan tugas (${tugas.deadline}) sudah habis.`);
+                        }
+                        const grades = dbHelpers.mergedGrades(tugas);
+                        const myScore = grades[me.id];
+                        if (myScore !== undefined && myScore !== '' && Number(myScore) >= Number(tugas.kkm || 75)) {
+                            throw new Error('Nilai Anda sudah mencapai KKM sehingga tugas sudah terkunci.');
+                        }
+                    }
+                    const prevSub = dbHelpers.mergedSubs(tugas)[me.id];
+                    const submission = {
+                        url: String(body.url || ''),
+                        name: String(body.name || 'jawaban'),
+                        date: new Date().toLocaleDateString('id-ID'),
+                        submittedAt: new Date().toISOString()
+                    };
+                    // ATOMIC PUT hanya ke sub-node siswa ini (anti race-condition!)
+                    await fbApi.put(`Tugas/${encodeURIComponent(tugasId)}/pengumpulanMap/${encodeURIComponent(me.id)}`, submission);
+                    if (prevSub && prevSub.url && prevSub.url !== submission.url) {
+                        await dbHelpers.cleanupOrphanFiles(prevSub);
+                    }
+                    return { success: true, submission };
+                }
+
+                if (action === 'save_grades') {
+                    const tugasId = String(body.tugasId || '');
+                    const tugas = await fbApi.get(`Tugas/${encodeURIComponent(tugasId)}`);
+                    if (!tugas) throw new Error('Tugas tidak ditemukan.');
+                    const merged = { ...dbHelpers.mergedGrades(tugas) };
+                    for (const [sid, rawVal] of Object.entries(body.grades || {})) {
+                        if (rawVal === '' || rawVal === null || rawVal === undefined) {
+                            delete merged[sid];
+                        } else {
+                            const normalized = String(rawVal).trim().replace(',', '.');
+                            if (normalized !== '' && !isNaN(normalized)) {
+                                const num = Number(normalized);
+                                if (num >= 0 && num <= 100) merged[sid] = num;
+                            }
+                        }
+                    }
+                    // ATOMIC PATCH hanya pada nilaiMap (tidak menimpa pengumpulanMap siswa!)
+                    await fbApi.patch(`Tugas/${encodeURIComponent(tugasId)}`, { nilaiMap: merged, nilai: null });
+                    return { success: true, nilaiMap: merged };
+                }
+
+                if (action === 'chat_send') {
+                    const newMsg = {
+                        id: 'P' + Date.now() + Math.floor(Math.random() * 1000),
+                        pengirimId: me.id,
+                        penerimaId: String(body.penerimaId || ''),
+                        pesan: String(body.pesan || '').trim(),
+                        waktu: new Date().toISOString(),
+                        isRead: 'false'
+                    };
+                    await fbApi.put(`Pesan/${newMsg.id}`, newMsg);
+                    return { success: true, message: newMsg };
+                }
+
+                if (action === 'chat_mark_read') {
+                    const senderId = String(body.senderId || '');
+                    const dbPesan = await fbApi.get('Pesan');
+                    const patchData = {};
+                    Object.values(dbPesan || {}).filter(Boolean).forEach(p => {
+                        if (String(p.pengirimId) === senderId && String(p.penerimaId) === me.id && p.isRead !== 'true') {
+                            patchData[`${p.id}/isRead`] = 'true';
+                        }
+                    });
+                    if (Object.keys(patchData).length) await fbApi.patch('Pesan', patchData);
+                    return { success: true };
+                }
+
+                if (action === 'chat_clear') {
+                    const otherId = String(body.otherId || '');
+                    const dbPesan = await fbApi.get('Pesan');
+                    const patchData = {};
+                    const removed = [];
+                    Object.values(dbPesan || {}).filter(Boolean).forEach(p => {
+                        const s = String(p.pengirimId), r = String(p.penerimaId);
+                        if ((s === me.id && r === otherId) || (s === otherId && r === me.id)) {
+                            if (p.id) { patchData[p.id] = null; removed.push(p); }
+                        }
+                    });
+                    if (Object.keys(patchData).length) {
+                        await fbApi.patch('Pesan', patchData);
+                        await dbHelpers.cleanupOrphanFiles(removed);
+                    }
+                    return { success: true, deleted: removed.length };
+                }
+
+                if (action === 'reorder_info') {
+                    const patchData = {};
+                    (body.items || []).forEach((it, idx) => { if (it && it.id) patchData[`${it.id}/orderIndex`] = idx; });
+                    if (Object.keys(patchData).length) await fbApi.patch('Informasi', patchData);
+                    return { success: true };
+                }
+
+                if (action === 'import_users') {
+                    const list = Array.isArray(body.users) ? body.users : [];
+                    const existingObj = await fbApi.get('Pengguna');
+                    const existingUnames = new Set(Object.values(existingObj || {}).filter(Boolean).map(u => String(u.username || '').trim().toLowerCase()));
+                    const patchData = {};
+                    const ts = Date.now();
+                    let imported = 0, skipped = 0;
+                    for (let i = 0; i < list.length; i++) {
+                        const u = list[i];
+                        const uname = String(u.username || '').trim();
+                        const nama = String(u.nama || '').trim();
+                        if (!uname || !nama || existingUnames.has(uname.toLowerCase())) { skipped++; continue; }
+                        existingUnames.add(uname.toLowerCase());
+                        const id = 'U' + ts + '_' + i;
+                        const rawPwd = String(u.password || 'siswa123');
+                        patchData[id] = {
+                            id,
+                            username: uname,
+                            password: pwdHelper.isHashed(rawPwd) ? rawPwd : await pwdHelper.hash(rawPwd),
+                            nama,
+                            role: String(u.role || 'Siswa'),
+                            info: String(u.info || ''),
+                            status: String(u.status || 'Aktif')
+                        };
+                        imported++;
+                    }
+                    if (imported > 0) await fbApi.patch('Pengguna', patchData);
+                    return { success: true, imported, skipped };
+                }
+
+                if (action === 'save_settings') {
+                    const s = body.settings || {};
+                    const daftarMapel = Array.isArray(s.daftarMapel) ? s.daftarMapel.map(m => String(m).trim()).filter(Boolean) : [];
+                    await fbApi.put('Pengaturan', {
+                        namaInstitusi: String(s.namaInstitusi || 'Sistem Akademik Terpadu').trim(),
+                        tahunAjaran: String(s.tahunAjaran || '2025/2026').trim(),
+                        semester: String(s.semester || 'Genap').trim(),
+                        linkWebKimia: String(s.linkWebKimia || '').trim(),
+                        logoUrl: String(s.logoUrl || ''),
+                        showLogo: s.showLogo ? 'true' : 'false',
+                        cloudinaryCloudName: String(s.cloudinaryCloudName || '').trim(),
+                        cloudinaryUploadPreset: String(s.cloudinaryUploadPreset || '').trim(),
+                        daftarMapel
+                    });
+                    return { success: true };
+                }
+
+                if (action === 'restore_backup') {
+                    const dump = body.backup;
+                    if (!dump || typeof dump !== 'object' || Array.isArray(dump)) throw new Error('Format JSON backup tidak valid.');
+                    const cleanDump = {};
+                    for (const key of dbHelpers.allowedCollections) {
+                        if (dump[key] !== undefined) cleanDump[key] = dump[key];
+                    }
+                    const keys = Object.keys(cleanDump);
+                    if (!keys.length) throw new Error('Tidak ada koleksi LMS yang dikenali di file JSON.');
+                    if (cleanDump.Pengguna) {
+                        const admins = Object.values(cleanDump.Pengguna || {}).filter(u => u && String(u.role).toLowerCase() === 'admin' && String(u.status).toLowerCase() === 'aktif');
+                        if (!admins.length) throw new Error('Restore dibatalkan: minimal harus ada 1 akun Admin aktif.');
+                    }
+                    await fbApi.patch('', cleanDump, 60000);
+                    return { success: true, restoredNodes: keys };
+                }
+
+                if (action === 'save_record') {
+                    const collection = String(body.collection || '');
+                    const clean = { ...(body.record || {}) };
+                    delete clean.isEdit;
+                    delete clean.isManual;
+                    const existing = await fbApi.get(`${collection}/${encodeURIComponent(clean.id)}`);
+
+                    if (collection === 'Pengguna') {
+                        const allUsers = await fbApi.get('Pengguna');
+                        const targetUname = String(clean.username || '').trim().toLowerCase();
+                        const dup = Object.values(allUsers || {}).filter(Boolean).find(u =>
+                            String(u.username || '').trim().toLowerCase() === targetUname && String(u.id) !== String(clean.id)
+                        );
+                        if (dup) throw new Error(`Username "${clean.username}" sudah digunakan.`);
+                        if (clean.password && String(clean.password).trim() !== '') {
+                            clean.password = pwdHelper.isHashed(clean.password) ? clean.password : await pwdHelper.hash(clean.password);
+                        } else if (existing && existing.password) {
+                            clean.password = existing.password;
+                        } else {
+                            throw new Error('Password wajib diisi untuk akun baru.');
+                        }
+                    }
+
+                    if (collection === 'Tugas' && existing) {
+                        if (existing.nilaiMap) clean.nilaiMap = existing.nilaiMap;
+                        if (existing.pengumpulanMap) clean.pengumpulanMap = existing.pengumpulanMap;
+                        if (existing.nilai && !clean.nilaiMap) clean.nilai = existing.nilai;
+                        if (existing.pengumpulan && !clean.pengumpulanMap) clean.pengumpulan = existing.pengumpulan;
+                    }
+
+                    await fbApi.put(`${collection}/${encodeURIComponent(clean.id)}`, clean);
+                    return { success: true };
+                }
+
+                if (action === 'delete_kelas') {
+                    const id = String(body.id || '');
+                    const namaKelas = String(body.namaKelas || '').trim().toLowerCase();
+                    await fbApi.delete(`Kelas/${encodeURIComponent(id)}`);
+                    const dbUsers = await fbApi.get('Pengguna');
+                    const fbUpdates = {};
+                    Object.values(dbUsers || {}).filter(Boolean).forEach(u => {
+                        if (String(u.role).toLowerCase() === 'siswa' && String(u.info || '').trim().toLowerCase() === namaKelas) {
+                            fbUpdates[u.id] = null;
+                        }
+                    });
+                    if (Object.keys(fbUpdates).length) await fbApi.patch('Pengguna', fbUpdates);
+                    return { success: true, deletedStudents: Object.keys(fbUpdates).length };
+                }
+
+                if (action === 'delete_record') {
+                    const collection = String(body.collection || '');
+                    const id = String(body.id || '');
+                    if (collection === 'Pengguna' && id === me.id) throw new Error('Anda tidak dapat menghapus akun sendiri yang sedang login.');
+                    const existing = await fbApi.get(`${collection}/${encodeURIComponent(id)}`);
+                    await fbApi.delete(`${collection}/${encodeURIComponent(id)}`);
+                    if (existing) await dbHelpers.cleanupOrphanFiles(existing);
+                    return { success: true };
+                }
+
+                throw new Error('Action POST tidak dikenal.');
+            },
+
             dbDelete(action, body = {}) {
-                return this.request(`/api/db?action=${encodeURIComponent(action)}`, 'POST', body);
+                return this.dbPost(action, body);
             }
         };
 
@@ -83,12 +634,6 @@
                 async init() {
                     this.loginFieldsUnlocked = false;
                     this.loginForm = { username: '', password: '' };
-
-                    if (window.location.protocol === 'file:') {
-                        this.apiWarning = 'File dibuka langsung dari lokal (file://). Untuk keamanan kredensial Firebase, jalankan aplikasi melalui Vercel (dengan FB_URL & FB_SECRET di Environment Variables) atau vercel dev.';
-                        this.isAppReady = true;
-                        return;
-                    }
 
                     document.addEventListener('visibilitychange', () => {
                         if (!document.hidden && this.isLoggedIn) {
@@ -627,7 +1172,7 @@
                     const cloudName = (this.data.settings.cloudinaryCloudName || '').trim();
                     const uploadPreset = (this.data.settings.cloudinaryUploadPreset || '').trim();
                     const hasCloudinary = Boolean(cloudName && uploadPreset);
-                    const FALLBACK_MAX_BYTES = 3 * 1024 * 1024; // 3MB aman batas 4.5MB Vercel setelah Base64
+                    const FALLBACK_MAX_BYTES = 4 * 1024 * 1024; // 4MB langsung ke Firebase RTDB
 
                     let workingFile = fileObj || null;
                     let workingName = fileName || (workingFile ? workingFile.name : 'dokumen');
@@ -675,12 +1220,12 @@
                         console.warn('Cloudinary gagal, mencoba fallback Firebase:', cloudinaryError);
                     }
 
-                    // Fallback ke penyimpanan Firebase via API (aman hingga 3MB)
+                    // Fallback ke penyimpanan langsung Firebase RTDB (aman hingga 4MB)
                     if (workingFile && workingFile.size > FALLBACK_MAX_BYTES) {
                         if (cloudinaryError) {
-                            throw new Error(`Upload cloud gagal (${cloudinaryError}) dan ukuran file (${this.formatFileSize(workingFile.size)}) melebihi batas cadangan 3MB. Perkecil ukuran file lalu coba lagi.`);
+                            throw new Error(`Upload cloud gagal (${cloudinaryError}) dan ukuran file (${this.formatFileSize(workingFile.size)}) melebihi batas cadangan 4MB. Perkecil ukuran file lalu coba lagi.`);
                         }
-                        throw new Error(`Ukuran file (${this.formatFileSize(workingFile.size)}) melebihi batas 3MB. Perkecil/kompres file atau minta Admin mengatur Cloudinary di Pengaturan Sistem.`);
+                        throw new Error(`Ukuran file (${this.formatFileSize(workingFile.size)}) melebihi batas 4MB. Perkecil/kompres file atau minta Admin mengatur Cloudinary di Pengaturan Sistem.`);
                     }
 
                     if (!workingBase64 && workingFile) {
@@ -691,28 +1236,14 @@
                         throw new Error('Data file tidak terbaca. Silakan pilih ulang file.');
                     }
 
-                    if (onStatus) onStatus('Menyimpan file ke server sekolah...');
-                    const res = await this.fetchWithTimeoutAndRetry(
-                        '/api/db?action=upload_file',
-                        {
-                            method: 'POST',
-                            credentials: 'same-origin',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                name: workingName,
-                                mimeType: workingMime,
-                                data: workingBase64
-                            })
-                        },
-                        45000,
-                        2
-                    );
-                    const data = await res.json().catch(() => null);
-                    if (!res.ok || !data || !data.url) {
-                        const errMsg = (data && data.error) || (res.status === 413 ? 'Ukuran file terlalu besar untuk server (maks 3MB).' : `Gagal menyimpan file (HTTP ${res.status}).`);
-                        const err = new Error(errMsg);
-                        err.status = res.status;
-                        throw err;
+                    if (onStatus) onStatus('Menyimpan file ke Firebase...');
+                    const data = await apiClient.dbPost('upload_file', {
+                        name: workingName,
+                        mimeType: workingMime,
+                        data: workingBase64
+                    });
+                    if (!data || !data.url) {
+                        throw new Error('Gagal menyimpan file ke Firebase.');
                     }
                     return { success: true, url: data.url, fileName: workingName };
                 },
@@ -783,7 +1314,7 @@
                     const f = e.target.files[0]; if (!f) return;
                     const hasCloudinary = Boolean(this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset);
                     const isImg = this.isCompressibleImage(f);
-                    const maxMB = (hasCloudinary || isImg) ? 25 : 3;
+                    const maxMB = (hasCloudinary || isImg) ? 25 : 4;
                     if (f.size === 0) {
                         this.showInfoList('File Kosong', ['File yang dipilih berukuran 0 KB / rusak.']);
                         e.target.value = '';
@@ -1406,8 +1937,8 @@
                             }
                         }
 
-                        if (!hasCloudinary && readyFile.size > 3 * 1024 * 1024) {
-                            this.uploadTugasForm.errorText = `Ukuran file (${this.formatFileSize(readyFile.size)}) melebihi batas 3MB. Perkecil ukuran PDF/dokumen (misal via ilovepdf/kompresor) atau hubungi Guru/Admin.`;
+                        if (!hasCloudinary && readyFile.size > 4 * 1024 * 1024) {
+                            this.uploadTugasForm.errorText = `Ukuran file (${this.formatFileSize(readyFile.size)}) melebihi batas 4MB. Perkecil ukuran PDF/dokumen (misal via kompresor PDF) atau hubungi Guru/Admin.`;
                             this.uploadTugasForm.fileName = '';
                             return;
                         }
@@ -1597,7 +2128,7 @@
                     const f = e.target.files[0]; if (!f) return;
                     const hasCloudinary = Boolean(this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset);
                     const isImg = this.isCompressibleImage(f);
-                    const maxMB = (hasCloudinary || isImg) ? 15 : 3;
+                    const maxMB = (hasCloudinary || isImg) ? 15 : 4;
                     if (f.size === 0) { this.showInfoList('File Kosong', ['File tidak valid (0 KB).']); e.target.value = ''; return; }
                     if (f.size > maxMB * 1024 * 1024) { this.showInfoList('File Terlalu Besar', [`Maksimal ukuran file Chat saat ini adalah ${maxMB}MB.`]); e.target.value = ''; return; }
                     this.chatUpload.fileObj = f;
@@ -2342,7 +2873,7 @@
                                     <div class="w-12 h-12 bg-blue-50 text-[#1e3a8a] rounded-full flex items-center justify-center mr-4 shrink-0"><i class="ph-fill ph-gear-six text-2xl"></i></div>
                                     <div>
                                         <h3 class="text-base font-black text-slate-800 uppercase tracking-widest">Sistem Konfigurasi Global</h3>
-                                        <p class="text-[10px] font-bold text-[#10b981] uppercase mt-0.5">Mode: Vercel Serverless + Firebase (Secure Auth & RBAC)</p>
+                                        <p class="text-[10px] font-bold text-[#10b981] uppercase mt-0.5">Mode: Vercel + Firebase (1-File Full Cloud)</p>
                                     </div>
                                 </div>
                                 <div class="flex items-center gap-2">
@@ -2406,7 +2937,7 @@
                                 <!-- Konfigurasi Penyimpanan File Besar (Cloudinary) -->
                                 <div class="p-5 bg-emerald-50/70 rounded-2xl border border-emerald-200">
                                     <h4 class="text-[11px] font-black text-emerald-800 uppercase tracking-widest mb-1">Penyimpanan File Besar (Cloudinary - Opsional)</h4>
-                                    <p class="text-[10px] text-emerald-700 font-medium mb-4 leading-relaxed">Jika dikosongkan, upload dokumen otomatis tersimpan di Firebase (maks. 3MB/file; foto HP otomatis dikompres agar selalu lolos). Isi konfigurasi Cloudinary gratis di bawah untuk mendukung upload dokumen besar hingga 25MB.</p>
+                                    <p class="text-[10px] text-emerald-700 font-medium mb-4 leading-relaxed">Jika dikosongkan, upload dokumen otomatis tersimpan di Firebase (maks. 4MB/file; foto HP otomatis dikompres agar selalu lolos). Isi konfigurasi Cloudinary gratis di bawah untuk mendukung upload dokumen besar hingga 25MB.</p>
                                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                         <div><label class="block text-[9px] font-black text-emerald-700 mb-1 uppercase">Cloud Name</label><input type="text" x-model="data.settings.cloudinaryCloudName" placeholder="contoh: dxyz12345" class="w-full px-4 py-2.5 text-xs border border-emerald-200 rounded-xl outline-none bg-white font-bold"></div>
                                         <div><label class="block text-[9px] font-black text-emerald-700 mb-1 uppercase">Unsigned Upload Preset</label><input type="text" x-model="data.settings.cloudinaryUploadPreset" placeholder="contoh: lms_unsigned" class="w-full px-4 py-2.5 text-xs border border-emerald-200 rounded-xl outline-none bg-white font-bold"></div>
