@@ -1,0 +1,9 @@
+{
+  "name": "sistem-akademik-terpadu",
+  "version": "2.0.0",
+  "private": true,
+  "description": "LMS Sistem Akademik Terpadu (Vercel Serverless + Firebase Realtime Database)",
+  "engines": {
+    "node": "20.x"
+  }
+}
