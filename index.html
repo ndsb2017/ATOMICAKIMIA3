@@ -201,6 +201,10 @@
             prota: null
         };
         const _chatImagePreviewCache = {};
+        const _idCollator = (typeof Intl !== 'undefined' && Intl.Collator) ? new Intl.Collator('id', { sensitivity: 'base' }) : null;
+        const _timeFormatterId = (typeof Intl !== 'undefined' && Intl.DateTimeFormat)
+            ? new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' })
+            : null;
 
         // Konversi DataURL -> Blob murni JS (anti gagal fetch(data:) >2MB di iOS/iPadOS Safari)
         function dataUrlToBlob(dataUrl, fallbackMime = 'application/octet-stream') {
@@ -1117,7 +1121,8 @@
                 showInfoModal: false, infoModalTitle: '', infoModalList: [],
                 isLoggedIn: false, userRole: '', userName: '', userInfo: '', userUsername: '',
                 loginForm: { username: '', password: '' }, loginError: '',
-                userId: '', activeChatUser: null, chatMessage: '', chatSearch: '', chatRoleFilter: 'Semua', chatContactLimit: 60,
+                userId: '', activeChatUser: null, chatMessage: '', chatSearch: '', chatRoleFilter: 'Semua', chatContactLimit: 40,
+                chatVisibleUsers: [], chatFilteredTotal: 0,
                 chatUpload: { fileObj: null, fileData: null, fileName: '', mimeType: '', isUploading: false },
                 chatPendingImage: { previewUrl: '', fileName: '', mimeType: '', sizeText: '', compressedInfo: '' },
                 chatToast: '', chatToastTimer: null,
@@ -1212,6 +1217,7 @@
                 setActiveTab(tabId) {
                     this.activeTab = tabId;
                     this.mobileMenuOpen = false;
+                    if (tabId === 'chat') this.refreshChatContactList();
                     try { sessionStorage.setItem('lms_active_tab', tabId); } catch {}
                 },
 
@@ -1337,12 +1343,37 @@
                         }
                     }
 
+                    // Pre-index & pre-sort daftar kontak chat SEKALI SAJA (0ms saat ganti filter Semua/Guru/Siswa!)
+                    const chatUsersBase = [];
+                    for (let i = 0; i < users.length; i++) {
+                        const u = users[i];
+                        const namaStr = String(u.nama || '');
+                        const infoStr = String(u.info || '');
+                        const roleStr = String(u.role || 'User');
+                        chatUsersBase.push({
+                            id: String(u.id),
+                            nama: namaStr,
+                            info: infoStr,
+                            role: roleStr,
+                            username: String(u.username || ''),
+                            status: u.status || 'Aktif',
+                            _roleLower: roleStr.toLowerCase(),
+                            _namaLower: namaStr.toLowerCase(),
+                            _haystack: `${namaStr} ${infoStr} ${roleStr} ${u.username || ''}`.toLowerCase(),
+                            _initial: (namaStr || 'U').charAt(0).toUpperCase(),
+                            _badge: roleStr + (infoStr ? ' • ' + infoStr : '')
+                        });
+                    }
+                    chatUsersBase.sort((a, b) => _idCollator ? _idCollator.compare(a.nama, b.nama) : a._namaLower.localeCompare(b._namaLower));
+
                     this._cache = {
                         mapelList: Array.from(mapelSet).sort((a, b) => a.localeCompare(b, 'id')),
                         waliKelasList: Array.from(waliSet).sort((a, b) => a.localeCompare(b, 'id')),
                         daftarKelas: kelasSet.size ? Array.from(kelasSet).sort((a, b) => a.localeCompare(b, 'id', { numeric: true })) : [...DEFAULT_KELAS_LIST],
-                        kelasCounts
+                        kelasCounts,
+                        chatUsersBase
                     };
+                    this.refreshChatContactList();
                 },
 
                 getUniqueMapelForFilter() { return this._cache.mapelList || DEFAULT_MAPEL_LIST; },
@@ -3012,8 +3043,8 @@
                     return count;
                 },
 
-                // O(U + M) terindeks — pencarian multi-kata instan (Nama, Kelas/Mapel, Peran, Username)
-                getChatUsers() {
+                // O(U + M) terindeks & cached — respon <2ms saat klik Semua/Guru/Siswa atau mengetik pencarian!
+                refreshChatContactList() {
                     const myId = String(this.getMyId());
                     const search = String(this.chatSearch || '').trim().toLowerCase();
                     const tokens = search ? search.split(/\s+/).filter(Boolean) : [];
@@ -3044,39 +3075,115 @@
                         }
                     }
 
-                    const users = this.data.adminUsers || [];
-                    const result = [];
-                    for (let i = 0; i < users.length; i++) {
-                        const u = users[i];
-                        const uId = String(u.id);
-                        if (uId === myId) continue;
-                        const uRole = String(u.role || '').toLowerCase();
-                        if (roleFilter !== 'semua' && uRole !== roleFilter) continue;
+                    const base = (this._cache && this._cache.chatUsersBase) || [];
+                    const prefixGroup = [];
+                    const activeGroup = [];
+                    const restGroup = [];
+
+                    for (let i = 0; i < base.length; i++) {
+                        const u = base[i];
+                        if (u.id === myId) continue;
+                        if (roleFilter !== 'semua' && u._roleLower !== roleFilter) continue;
                         if (tokens.length) {
-                            const hay = `${u.nama || ''} ${u.info || ''} ${u.role || ''} ${u.username || ''}`.toLowerCase();
                             let matched = true;
                             for (let t = 0; t < tokens.length; t++) {
-                                if (!hay.includes(tokens[t])) { matched = false; break; }
+                                if (!u._haystack.includes(tokens[t])) { matched = false; break; }
                             }
                             if (!matched) continue;
                         }
-                        const info = partnerMap.get(uId);
-                        result.push({
-                            ...u,
-                            lastMsg: info ? info.lastMsg : null,
+                        const info = partnerMap.get(u.id);
+                        const item = {
+                            id: u.id,
+                            nama: u.nama,
+                            info: u.info,
+                            role: u.role,
+                            _initial: u._initial,
+                            _badge: u._badge,
                             lastTs: info ? info.lastTs : 0,
-                            unread: info ? info.unread : 0
-                        });
-                    }
-                    result.sort((a, b) => {
-                        if (tokens.length) {
-                            const aStart = String(a.nama || '').toLowerCase().startsWith(search) ? 1 : 0;
-                            const bStart = String(b.nama || '').toLowerCase().startsWith(search) ? 1 : 0;
-                            if (bStart !== aStart) return bStart - aStart;
+                            unread: info ? info.unread : 0,
+                            _lastMsg: info ? info.lastMsg : null
+                        };
+                        if (tokens.length && u._namaLower.startsWith(search)) {
+                            prefixGroup.push(item);
+                        } else if (item.lastTs > 0) {
+                            activeGroup.push(item);
+                        } else {
+                            // Sudah terurut abjad A-Z dari rebuildDerivedCaches — tidak perlu sort ulang!
+                            restGroup.push(item);
                         }
-                        return b.lastTs - a.lastTs || String(a.nama || '').localeCompare(String(b.nama || ''), 'id');
-                    });
-                    return (tokens.length || roleFilter !== 'semua') ? result : result.slice(0, this.chatContactLimit);
+                    }
+
+                    if (prefixGroup.length > 1) prefixGroup.sort((a, b) => b.lastTs - a.lastTs);
+                    if (activeGroup.length > 1) activeGroup.sort((a, b) => b.lastTs - a.lastTs);
+
+                    const combined = prefixGroup.length || activeGroup.length
+                        ? prefixGroup.concat(activeGroup, restGroup)
+                        : restGroup;
+
+                    this.chatFilteredTotal = combined.length;
+                    const slice = combined.slice(0, this.chatContactLimit);
+
+                    // Format waktu & preview hanya untuk maksimal ~40 kontak yang tampil di layar!
+                    for (let i = 0; i < slice.length; i++) {
+                        const it = slice[i];
+                        if (it._lastMsg) {
+                            const rawP = String(it._lastMsg.pesan || '');
+                            it._previewText = rawP.startsWith('FILE::') ? '📎 Mengirim lampiran' : rawP;
+                            it._timeStr = _timeFormatterId
+                                ? _timeFormatterId.format(new Date(it._lastMsg.waktu))
+                                : new Date(it._lastMsg.waktu).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+                        } else {
+                            it._previewText = 'Belum ada percakapan';
+                            it._timeStr = '';
+                        }
+                    }
+                    this.chatVisibleUsers = slice;
+                },
+
+                getChatUsers() { return this.chatVisibleUsers || []; },
+
+                setChatRoleFilter(role) {
+                    if (this.chatRoleFilter === role) return;
+                    this.chatRoleFilter = role;
+                    this.chatContactLimit = 40;
+                    this.refreshChatContactList();
+                    const el = document.getElementById('chatContactList');
+                    if (el) el.scrollTop = 0;
+                },
+
+                onChatSearchInput() {
+                    this.chatContactLimit = 40;
+                    this.refreshChatContactList();
+                    const el = document.getElementById('chatContactList');
+                    if (el) el.scrollTop = 0;
+                },
+
+                clearChatSearch() {
+                    this.chatSearch = '';
+                    this.onChatSearchInput();
+                },
+
+                resetChatFilter() {
+                    this.chatSearch = '';
+                    this.chatRoleFilter = 'Semua';
+                    this.chatContactLimit = 40;
+                    this.refreshChatContactList();
+                    const el = document.getElementById('chatContactList');
+                    if (el) el.scrollTop = 0;
+                },
+
+                loadMoreChatContacts() {
+                    if (this.chatVisibleUsers.length >= this.chatFilteredTotal) return;
+                    this.chatContactLimit += 40;
+                    this.refreshChatContactList();
+                },
+
+                handleChatContactScroll(e) {
+                    const el = e && e.target;
+                    if (!el || this.chatVisibleUsers.length >= this.chatFilteredTotal) return;
+                    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) {
+                        this.loadMoreChatContacts();
+                    }
                 },
 
                 showChatToast(msg) {
@@ -3086,6 +3193,7 @@
                 },
 
                 syncLocalPesanCache() {
+                    this.refreshChatContactList();
                     try {
                         const key = BOOTSTRAP_CACHE_PREFIX + this.getMyId();
                         const raw = localStorage.getItem(key);
@@ -3213,6 +3321,7 @@
                         }
                     });
                     if (hasUnread) {
+                        this.refreshChatContactList();
                         try { await apiClient.dbPost('chat_mark_read', { senderId: sId }); } catch (e) {}
                     }
                 },
@@ -4434,50 +4543,50 @@
                         </div>
 
                         <div :class="activeChatUser ? 'hidden md:flex' : 'flex'" class="w-full md:w-72 lg:w-80 bg-white rounded-2xl md:rounded-3xl shadow-sm border border-slate-200 flex-col overflow-hidden h-chat-panel shrink-0">
-                            <div class="p-4 border-b border-slate-100 bg-slate-50/50 space-y-2.5">
+                            <div class="p-4 border-b border-slate-100 bg-slate-50/50 space-y-2.5 shrink-0">
                                 <div class="flex items-center justify-between">
                                     <h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Pesan Realtime</h3>
                                     <div class="flex items-center gap-1.5">
-                                        <span x-show="chatSearch.trim() || chatRoleFilter !== 'Semua'" class="text-[9px] font-black text-[#1e3a8a] bg-blue-50 px-2 py-0.5 rounded-full" x-text="getChatUsers().length + ' ditemukan'"></span>
+                                        <span x-show="chatSearch.trim() || chatRoleFilter !== 'Semua'" class="text-[9px] font-black text-[#1e3a8a] bg-blue-50 px-2 py-0.5 rounded-full" x-text="chatFilteredTotal + ' ditemukan'"></span>
                                         <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Realtime aktif"></span>
                                     </div>
                                 </div>
                                 <div class="relative">
                                     <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
-                                    <input type="text" x-model="chatSearch" @keydown.escape="chatSearch = ''" placeholder="Cari nama, kelas, atau peran..." autocomplete="off" class="w-full pl-9 pr-9 py-2.5 text-xs border border-slate-200 rounded-xl outline-none bg-white focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/15 transition-all">
-                                    <button type="button" x-show="chatSearch" @click="chatSearch = ''" title="Bersihkan pencarian" class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-red-500 rounded-full">
+                                    <input type="text" x-model="chatSearch" @input="onChatSearchInput()" @keydown.escape="clearChatSearch()" placeholder="Cari nama, kelas, atau peran..." autocomplete="off" class="w-full pl-9 pr-9 py-2.5 text-xs border border-slate-200 rounded-xl outline-none bg-white focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/15">
+                                    <button type="button" x-show="chatSearch" @click="clearChatSearch()" title="Bersihkan pencarian" class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-red-500 rounded-full">
                                         <i class="ph-bold ph-x text-xs"></i>
                                     </button>
                                 </div>
-                                <div class="grid grid-cols-3 gap-1">
+                                <div class="grid grid-cols-3 gap-1.5">
                                     <template x-for="rf in ['Semua', 'Guru', 'Siswa']" :key="rf">
-                                        <button type="button" @click="chatRoleFilter = rf" :class="chatRoleFilter === rf ? 'bg-[#1e3a8a] text-white shadow-sm' : 'bg-white text-slate-500 border border-slate-200 hover:bg-slate-100'" class="py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wide transition-colors" x-text="rf"></button>
+                                        <button type="button" @click="setChatRoleFilter(rf)" :class="chatRoleFilter === rf ? 'bg-[#1e3a8a] text-white shadow-sm' : 'bg-white text-slate-500 border border-slate-200 hover:bg-slate-100'" class="py-2 rounded-lg text-[10px] font-black uppercase tracking-wide active:scale-95" x-text="rf"></button>
                                     </template>
                                 </div>
                             </div>
-                            <div class="flex-1 overflow-y-auto custom-scrollbar divide-y divide-slate-50">
-                                <template x-for="u in getChatUsers()" :key="u.id">
-                                    <div @click="openChat(u)" class="p-3.5 flex items-center cursor-pointer hover:bg-blue-50/50 transition-colors" :class="activeChatUser?.id === u.id ? 'bg-blue-50/80 border-l-4 border-[#1e3a8a]' : 'border-l-4 border-transparent'">
-                                        <div class="relative"><div class="w-10 h-10 rounded-full bg-slate-100 text-slate-500 border border-slate-200 flex items-center justify-center font-black text-sm uppercase shrink-0" x-text="(u.nama||'U').charAt(0)"></div><span x-show="u.unread > 0" class="absolute -top-1 -right-1 bg-red-500 text-white text-[9px] font-black min-w-[16px] h-4 px-1 flex items-center justify-center rounded-full shadow-sm" x-text="u.unread"></span></div>
+                            <div id="chatContactList" @scroll.passive="handleChatContactScroll($event)" class="flex-1 overflow-y-auto custom-scrollbar divide-y divide-slate-50">
+                                <template x-for="u in chatVisibleUsers" :key="u.id">
+                                    <div @click="openChat(u)" class="p-3.5 flex items-center cursor-pointer hover:bg-blue-50/50" :class="activeChatUser?.id === u.id ? 'bg-blue-50/80 border-l-4 border-[#1e3a8a]' : 'border-l-4 border-transparent'">
+                                        <div class="relative"><div class="w-10 h-10 rounded-full bg-slate-100 text-slate-500 border border-slate-200 flex items-center justify-center font-black text-sm uppercase shrink-0" x-text="u._initial"></div><span x-show="u.unread > 0" class="absolute -top-1 -right-1 bg-red-500 text-white text-[9px] font-black min-w-[16px] h-4 px-1 flex items-center justify-center rounded-full shadow-sm" x-text="u.unread"></span></div>
                                         <div class="ml-3 flex-1 min-w-0 overflow-hidden">
                                             <div class="flex justify-between items-center gap-1 mb-0.5">
                                                 <h4 class="text-xs font-bold text-slate-800 truncate" x-text="u.nama"></h4>
-                                                <span class="text-[9px] font-bold text-slate-400 shrink-0" x-text="u.lastMsg ? new Date(u.lastMsg.waktu).toLocaleTimeString('id-ID', {hour: '2-digit', minute:'2-digit'}) : ''"></span>
+                                                <span class="text-[9px] font-bold text-slate-400 shrink-0" x-text="u._timeStr"></span>
                                             </div>
                                             <div class="flex items-center gap-1.5 mb-0.5">
-                                                <span class="text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0" x-text="(u.role || 'User') + (u.info ? ' • ' + u.info : '')"></span>
+                                                <span class="text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0" x-text="u._badge"></span>
                                             </div>
-                                            <p class="text-[10px] text-slate-500 truncate font-medium" :class="u.unread > 0 ? 'text-[#1e3a8a] font-bold' : ''" x-text="u.lastMsg ? (parseChatMessage(u.lastMsg.pesan).isFile ? '📎 Mengirim lampiran' : u.lastMsg.pesan) : 'Belum ada percakapan'"></p>
+                                            <p class="text-[10px] text-slate-500 truncate font-medium" :class="u.unread > 0 ? 'text-[#1e3a8a] font-bold' : ''" x-text="u._previewText"></p>
                                         </div>
                                     </div>
                                 </template>
-                                <div x-show="getChatUsers().length === 0" class="p-8 text-center">
+                                <div x-show="chatFilteredTotal === 0" class="p-8 text-center">
                                     <i class="ph-bold ph-magnifying-glass text-3xl text-slate-300 mb-2 block"></i>
                                     <p class="text-xs font-bold text-slate-500 mb-2">Pengguna tidak ditemukan</p>
-                                    <button type="button" x-show="chatSearch || chatRoleFilter !== 'Semua'" @click="chatSearch = ''; chatRoleFilter = 'Semua'" class="text-[10px] font-black text-[#1e3a8a] bg-blue-50 px-3 py-1.5 rounded-lg uppercase">Reset Pencarian</button>
+                                    <button type="button" x-show="chatSearch || chatRoleFilter !== 'Semua'" @click="resetChatFilter()" class="text-[10px] font-black text-[#1e3a8a] bg-blue-50 px-3 py-1.5 rounded-lg uppercase">Reset Pencarian</button>
                                 </div>
-                                <div x-show="!chatSearch && chatRoleFilter === 'Semua' && ((data.adminUsers || []).length - 1) > chatContactLimit" class="p-3 text-center">
-                                    <button type="button" @click="chatContactLimit += 60" class="text-[10px] font-black text-[#1e3a8a] uppercase tracking-wider px-3 py-1.5 bg-blue-50 rounded-lg hover:bg-blue-100">Tampilkan Lebih Banyak</button>
+                                <div x-show="chatVisibleUsers.length < chatFilteredTotal" class="p-3 text-center">
+                                    <button type="button" @click="loadMoreChatContacts()" class="text-[10px] font-black text-[#1e3a8a] uppercase tracking-wider px-3.5 py-2 bg-blue-50 rounded-lg hover:bg-blue-100" x-text="'Muat Lebih Banyak (' + (chatFilteredTotal - chatVisibleUsers.length) + ' lagi)'"></button>
                                 </div>
                             </div>
                         </div>
