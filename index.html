@@ -4,12 +4,27 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-    <meta name="theme-color" content="#1e3a8a">
+    <meta name="theme-color" id="metaThemeColor" content="#1e3a8a">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="LMS Terpadu">
     <title>Sistem Akademik Terpadu</title>
+
+    <script>
+        // Anti-FOUC: Terapkan preferensi Mode Gelap/Terang sebelum halaman dirender
+        (function () {
+            try {
+                var savedTheme = localStorage.getItem('lms_atomica_theme_v1');
+                var isDark = savedTheme === 'dark';
+                if (isDark) {
+                    document.documentElement.classList.add('dark');
+                    var meta = document.getElementById('metaThemeColor');
+                    if (meta) meta.setAttribute('content', '#0b1120');
+                }
+            } catch (e) {}
+        })();
+    </script>
 
     <link rel="preconnect" href="https://aplikasi-1-8a145-default-rtdb.asia-southeast1.firebasedatabase.app" crossorigin>
     <link rel="preconnect" href="https://cdn.tailwindcss.com">
@@ -19,12 +34,13 @@
     <link rel="preconnect" href="https://cdnjs.cloudflare.com">
 
     <script src="https://cdn.tailwindcss.com"></script>
+    <script>if (window.tailwind) tailwind.config = { darkMode: 'class' };</script>
     <script src="https://unpkg.com/@phosphor-icons/web" defer></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js" defer></script>
 
     <style>
-        body { font-family: 'Inter', sans-serif; font-size: 12px; background-color: #f8fafc; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; overscroll-behavior-y: contain; }
+        body { font-family: 'Inter', sans-serif; font-size: 12px; background-color: #f8fafc; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; overscroll-behavior-y: contain; transition: background-color 0.2s ease, color 0.2s ease; }
         .custom-scrollbar::-webkit-scrollbar { width: 4px; height: 4px; }
         .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
@@ -36,13 +52,129 @@
         .h-chat-active { height: calc(100vh - 88px); height: calc(100dvh - 88px); }
         .pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
         @media (min-width: 768px) {
-            .h-chat-panel, .h-chat-active { height: calc(100vh - 128px); }
+            .h-chat-panel, .h-chat-active { height: calc(100vh - 128px); height: calc(100dvh - 128px); }
         }
         @media (max-width: 767px) {
             input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]), select, textarea {
                 font-size: 16px !important;
             }
         }
+
+        /* =============================================================
+           MODE GELAP (DARK MODE) MENYELURUH — KONTRAS TINGGI & NYAMAN
+           ============================================================= */
+        html.dark { color-scheme: dark; }
+        html.dark body { background-color: #0b1120 !important; color: #e2e8f0 !important; }
+        html.dark .custom-scrollbar::-webkit-scrollbar-thumb { background: #334155; }
+        html.dark .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #475569; }
+
+        /* Hero & Login Gradient lebih teduh di mode gelap */
+        html.dark .lms-hero-grad { background-image: linear-gradient(135deg, #0b1633 0%, #062f29 100%) !important; }
+        html.dark aside.bg-\[\#0f172a\] { background-color: #070d1a !important; border-right: 1px solid #1e293b; }
+
+        /* Permukaan (Cards, Header, Modals, Inputs) */
+        html.dark .bg-white { background-color: #111c30 !important; }
+        html.dark .bg-white\/95,
+        html.dark .bg-white\/90 { background-color: rgba(15, 23, 42, 0.94) !important; }
+        html.dark .bg-white\/70 { background-color: rgba(11, 17, 32, 0.78) !important; }
+        html.dark .bg-slate-50 { background-color: #0f172a !important; }
+        html.dark .bg-slate-50\/80,
+        html.dark .bg-slate-50\/70,
+        html.dark .bg-slate-50\/50 { background-color: rgba(15, 23, 42, 0.65) !important; }
+        html.dark .bg-slate-50\/40,
+        html.dark .bg-slate-50\/30 { background-color: rgba(11, 17, 32, 0.5) !important; }
+        html.dark .bg-slate-100,
+        html.dark .bg-slate-100\/70 { background-color: #1e293b !important; }
+        html.dark .bg-slate-200 { background-color: #334155 !important; }
+        html.dark .bg-slate-300 { background-color: #475569 !important; }
+
+        /* Tinted Badges & Alert Boxes */
+        html.dark .bg-blue-50,
+        html.dark .bg-blue-50\/80,
+        html.dark .bg-blue-50\/70,
+        html.dark .bg-blue-50\/50,
+        html.dark .bg-blue-50\/40,
+        html.dark .bg-blue-50\/30,
+        html.dark .bg-blue-50\/20 { background-color: rgba(59, 130, 246, 0.16) !important; }
+        html.dark .bg-blue-100 { background-color: rgba(59, 130, 246, 0.26) !important; }
+        html.dark .bg-emerald-50,
+        html.dark .bg-emerald-50\/70,
+        html.dark .bg-emerald-50\/40,
+        html.dark .bg-emerald-50\/30 { background-color: rgba(16, 185, 129, 0.15) !important; }
+        html.dark .bg-emerald-100 { background-color: rgba(16, 185, 129, 0.26) !important; }
+        html.dark .bg-amber-50,
+        html.dark .bg-amber-50\/40 { background-color: rgba(245, 158, 11, 0.16) !important; }
+        html.dark .bg-amber-100 { background-color: rgba(245, 158, 11, 0.26) !important; }
+        html.dark .bg-red-50,
+        html.dark .bg-\[\#fce8e8\] { background-color: rgba(239, 68, 68, 0.16) !important; }
+
+        /* Garis & Pembatas */
+        html.dark .border-slate-50,
+        html.dark .border-slate-100 { border-color: #1e293b !important; }
+        html.dark .border-slate-200 { border-color: #293548 !important; }
+        html.dark .border-slate-300 { border-color: #334155 !important; }
+        html.dark .border-blue-100,
+        html.dark .border-blue-200 { border-color: rgba(59, 130, 246, 0.35) !important; }
+        html.dark .border-emerald-200,
+        html.dark .border-emerald-300,
+        html.dark .border-emerald-400 { border-color: rgba(16, 185, 129, 0.38) !important; }
+        html.dark .border-amber-200 { border-color: rgba(245, 158, 11, 0.38) !important; }
+        html.dark .border-red-100,
+        html.dark .border-red-200 { border-color: rgba(239, 68, 68, 0.38) !important; }
+        html.dark .divide-slate-50 > :not([hidden]) ~ :not([hidden]),
+        html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]) { border-color: #1e293b !important; }
+
+        /* Hirarki Warna Teks (Kontras Tinggi) */
+        html.dark .text-slate-800 { color: #f1f5f9 !important; }
+        html.dark .text-slate-700 { color: #e2e8f0 !important; }
+        html.dark .text-slate-600 { color: #cbd5e1 !important; }
+        html.dark .text-slate-500 { color: #94a3b8 !important; }
+        html.dark .text-slate-400 { color: #94a3b8 !important; }
+        html.dark .text-\[\#1e3a8a\] { color: #60a5fa !important; }
+        html.dark .text-blue-600,
+        html.dark .text-blue-500 { color: #60a5fa !important; }
+        html.dark .text-emerald-800,
+        html.dark .text-emerald-700,
+        html.dark .text-emerald-600,
+        html.dark .text-\[\#10b981\] { color: #34d399 !important; }
+        html.dark .text-amber-800,
+        html.dark .text-amber-700,
+        html.dark .text-amber-600 { color: #fbbf24 !important; }
+        html.dark .text-red-600,
+        html.dark .text-red-500,
+        html.dark .text-\[\#c81e1e\] { color: #f87171 !important; }
+
+        /* Tombol Utama & Hover States di Mode Gelap */
+        html.dark .bg-\[\#1e3a8a\] { background-color: #1d4ed8 !important; }
+        html.dark .hover\:bg-\[\#1e40af\]:hover,
+        html.dark .hover\:bg-\[\#1e3a8a\]:hover { background-color: #2563eb !important; }
+        html.dark .hover\:bg-slate-50:hover,
+        html.dark .hover\:bg-slate-50\/50:hover,
+        html.dark .hover\:bg-slate-100:hover { background-color: #1e293b !important; }
+        html.dark .hover\:bg-slate-200:hover { background-color: #334155 !important; }
+        html.dark .hover\:bg-blue-50:hover,
+        html.dark .hover\:bg-blue-50\/50:hover,
+        html.dark .hover\:bg-blue-50\/40:hover,
+        html.dark .hover\:bg-blue-100:hover { background-color: rgba(59, 130, 246, 0.25) !important; }
+        html.dark .hover\:bg-emerald-50\/40:hover,
+        html.dark .hover\:bg-emerald-100:hover { background-color: rgba(16, 185, 129, 0.25) !important; }
+        html.dark .hover\:bg-amber-50\/40:hover { background-color: rgba(245, 158, 11, 0.22) !important; }
+        html.dark .hover\:bg-red-50:hover { background-color: rgba(239, 68, 68, 0.22) !important; }
+        html.dark .text-white,
+        html.dark .hover\:text-white:hover { color: #ffffff !important; }
+
+        /* Kontrol Form & Editor Teks di Mode Gelap */
+        html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]),
+        html.dark select,
+        html.dark textarea,
+        html.dark #richTextEditor {
+            color: #f1f5f9 !important;
+        }
+        html.dark input::placeholder,
+        html.dark textarea::placeholder { color: #64748b !important; }
+        html.dark option { background-color: #0f172a; color: #f1f5f9; }
+        html.dark .border-\[\#1e3a8a\] { border-color: #3b82f6 !important; }
+        html.dark .border-b-\[\#1e3a8a\] { border-bottom-color: #3b82f6 !important; }
     </style>
 
     <script>
@@ -55,6 +187,7 @@
         const SESSION_STORAGE_KEY = "lms_atomica_session_v2";
         const SETTINGS_CACHE_KEY = "lms_cache_settings_v2";
         const BOOTSTRAP_CACHE_PREFIX = "lms_cache_boot_v2_";
+        const THEME_STORAGE_KEY = "lms_atomica_theme_v1";
 
         // Penyimpanan Blob/File mentah di luar Alpine reactive Proxy (mencegah bug Proxy(File) di iOS/iPad/Android/Chrome)
         const _rawUploadStore = {
@@ -81,16 +214,40 @@
         }
 
         // Salin file ke Blob memori segera saat dipilih (anti Android content:// permission expired / NotReadableError)
-        function readBlobAsArrayBuffer(blob) {
-            if (blob && typeof blob.arrayBuffer === 'function') {
-                return blob.arrayBuffer();
+        async function readBlobAsArrayBuffer(blob) {
+            if (!blob) throw new Error('File tidak ditemukan.');
+            if (typeof blob.arrayBuffer === 'function') {
+                try {
+                    const buf = await blob.arrayBuffer();
+                    if (buf && buf.byteLength > 0) return buf;
+                } catch (e1) {
+                    console.warn('Fallback arrayBuffer -> FileReader:', e1 && e1.message);
+                }
             }
-            return new Promise((resolve, reject) => {
-                const r = new FileReader();
-                r.onload = (ev) => resolve(ev.target.result);
-                r.onerror = () => reject(new Error('Gagal membaca file dari perangkat. Jika file berasal dari Google Drive/iCloud, unduh dulu ke penyimpanan perangkat lalu coba lagi.'));
-                r.readAsArrayBuffer(blob);
-            });
+            try {
+                return await new Promise((resolve, reject) => {
+                    const r = new FileReader();
+                    r.onload = (ev) => resolve(ev.target.result);
+                    r.onerror = () => reject(new Error('FileReader ArrayBuffer gagal'));
+                    r.readAsArrayBuffer(blob);
+                });
+            } catch (e2) {
+                console.warn('Fallback FileReader ArrayBuffer -> DataURL:', e2 && e2.message);
+                const dUrl = await new Promise((resolve, reject) => {
+                    const r = new FileReader();
+                    r.onload = (ev) => resolve(ev.target.result);
+                    r.onerror = () => reject(new Error('Gagal membaca file dari perangkat. Jika file berasal dari Google Drive/iCloud, unduh dulu ke penyimpanan perangkat lalu coba lagi.'));
+                    r.readAsDataURL(blob);
+                });
+                const fallbackBlob = dataUrlToBlob(dUrl, blob.type || 'application/octet-stream');
+                if (typeof fallbackBlob.arrayBuffer === 'function') return await fallbackBlob.arrayBuffer();
+                return await new Promise((resolve, reject) => {
+                    const r2 = new FileReader();
+                    r2.onload = (ev) => resolve(ev.target.result);
+                    r2.onerror = () => reject(new Error('Gagal memproses isi file.'));
+                    r2.readAsArrayBuffer(fallbackBlob);
+                });
+            }
         }
 
         function inferMimeType(fileName, rawType) {
@@ -167,20 +324,20 @@
                 }
                 throw lastErr || new Error('Gagal terhubung ke Firebase.');
             },
-            get(path = '') { return this.fetchRetry(path, { method: 'GET' }); },
-            put(path, data, timeoutMs = 30000) {
+            get(path = '', timeoutMs = 30000, maxRetries = 2) { return this.fetchRetry(path, { method: 'GET' }, timeoutMs, maxRetries); },
+            put(path, data, timeoutMs = 30000, maxRetries = 2) {
                 return this.fetchRetry(path, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(data)
-                }, timeoutMs);
+                }, timeoutMs, maxRetries);
             },
-            patch(path, data, timeoutMs = 30000) {
+            patch(path, data, timeoutMs = 30000, maxRetries = 2) {
                 return this.fetchRetry(path, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(data)
-                }, timeoutMs);
+                }, timeoutMs, maxRetries);
             },
             delete(path) { return this.fetchRetry(path, { method: 'DELETE' }); }
         };
@@ -493,15 +650,19 @@
                 }
 
                 if (action === 'file') {
-                    const fileRec = await fbApi.get(`Files/${encodeURIComponent(params.id || '')}`);
+                    const fileRec = await fbApi.get(`Files/${encodeURIComponent(params.id || '')}`, 60000, 3);
                     if (!fileRec) return null;
                     if (fileRec.isChunked && fileRec.chunks) {
                         const chunkArr = Array.isArray(fileRec.chunks)
                             ? fileRec.chunks
                             : Object.keys(fileRec.chunks).sort((a, b) => Number(a) - Number(b)).map(k => fileRec.chunks[k]);
+                        const validChunks = chunkArr.filter(c => typeof c === 'string' && c.length > 0);
+                        if (fileRec.totalChunks && validChunks.length < Number(fileRec.totalChunks)) {
+                            throw new Error('Berkas tidak lengkap di server. Minta pengirim mengunggah ulang.');
+                        }
                         return {
                             ...fileRec,
-                            data: chunkArr.filter(Boolean).join('')
+                            data: validChunks.join('')
                         };
                     }
                     return fileRec;
@@ -521,28 +682,30 @@
                 if (action === 'upload_file') {
                     const dataUrl = String(body.data || '');
                     const onProgress = typeof body.onProgress === 'function' ? body.onProgress : null;
+                    const onStatus = typeof body.onStatus === 'function' ? body.onStatus : null;
                     if (!dataUrl.startsWith('data:')) throw new Error('Data file tidak valid.');
                     if (dataUrl.length > 17 * 1024 * 1024) throw new Error('Ukuran file melebihi batas maksimal 12MB untuk penyimpanan langsung.');
                     const fileId = 'F' + Date.now() + Math.floor(Math.random() * 1000);
                     const safeName = String(body.name || 'dokumen').slice(0, 180);
                     const safeMime = String(body.mimeType || 'application/octet-stream').slice(0, 100);
-                    const CHUNK_SIZE = 900 * 1024; // ~900KB per potongan agar stabil di HP/WiFi sekolah
+                    const CHUNK_SIZE = 450 * 1024; // ~450KB per potongan agar super stabil di sinyal HP / WiFi sekolah
 
-                    if (dataUrl.length <= 1500 * 1024) {
+                    if (dataUrl.length <= 900 * 1024) {
                         if (onProgress) onProgress(35);
                         await fbApi.put(`Files/${fileId}`, {
                             id: fileId,
                             name: safeName,
                             mimeType: safeMime,
                             data: dataUrl,
+                            uploadComplete: true,
                             uploadedBy: me.id,
                             uploadedAt: new Date().toISOString()
-                        }, 45000);
+                        }, 60000, 3);
                         if (onProgress) onProgress(100);
                         return { success: true, url: `fbfile://${fileId}`, id: fileId };
                     }
 
-                    // Upload Bertahap (Chunked) agar file 1.5MB - 12MB tetap lancar di sinyal lemah
+                    // Upload Bertahap (Chunked 450KB + auto-retry 3x) agar file hingga 12MB tetap sukses di jaringan lambat
                     const totalChunks = Math.ceil(dataUrl.length / CHUNK_SIZE);
                     if (onProgress) onProgress(5);
                     await fbApi.put(`Files/${fileId}`, {
@@ -551,19 +714,22 @@
                         mimeType: safeMime,
                         isChunked: true,
                         totalChunks,
+                        uploadComplete: false,
                         uploadedBy: me.id,
                         uploadedAt: new Date().toISOString()
-                    }, 30000);
+                    }, 45000, 3);
 
                     try {
                         for (let i = 0; i < totalChunks; i++) {
+                            if (onStatus) onStatus(`Mengunggah bagian ${i + 1} dari ${totalChunks}...`);
                             const slice = dataUrl.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-                            await fbApi.put(`Files/${fileId}/chunks/${i}`, slice, 45000);
-                            if (onProgress) onProgress(Math.min(98, Math.round(((i + 1) / totalChunks) * 95)));
+                            await fbApi.put(`Files/${fileId}/chunks/${i}`, slice, 60000, 3);
+                            if (onProgress) onProgress(Math.min(96, Math.round(((i + 1) / totalChunks) * 92) + 4));
                         }
+                        await fbApi.patch(`Files/${fileId}`, { uploadComplete: true }, 30000, 3);
                     } catch (chunkErr) {
                         fbApi.delete(`Files/${fileId}`).catch(() => {});
-                        throw chunkErr;
+                        throw new Error(`Koneksi terputus saat mengunggah (${chunkErr?.message || 'jaringan tidak stabil'}). Pastikan sinyal aktif lalu tekan Upload File lagi.`);
                     }
                     if (onProgress) onProgress(100);
                     return { success: true, url: `fbfile://${fileId}`, id: fileId };
@@ -862,6 +1028,18 @@
 
                 isAppReady: false,
                 isSyncingBg: false,
+                isDarkMode: document.documentElement.classList.contains('dark'),
+                applyTheme(dark) {
+                    const useDark = Boolean(dark);
+                    this.isDarkMode = useDark;
+                    document.documentElement.classList.toggle('dark', useDark);
+                    const meta = document.getElementById('metaThemeColor');
+                    if (meta) meta.setAttribute('content', useDark ? '#0b1120' : '#1e3a8a');
+                    try { localStorage.setItem(THEME_STORAGE_KEY, useDark ? 'dark' : 'light'); } catch {}
+                },
+                toggleTheme() {
+                    this.applyTheme(!this.isDarkMode);
+                },
                 apiWarning: '',
                 activeTab: 'dashboard',
                 mobileMenuOpen: false,
@@ -930,7 +1108,7 @@
                 showDetailMateriModal: false, selectedMateri: null,
                 showNilaiModal: false, activeTaskForGrading: null, studentGrades: {},
                 showUploadTugasModal: false,
-                uploadTugasForm: { tugasId: '', tugasJudul: '', uploadMode: 'file', externalLink: '', hasReadyFile: false, fileName: '', mimeType: '', fileSizeText: '', compressedInfo: '', statusText: '', errorText: '', progress: 0, isDragging: false, isPreparing: false, isUploading: false },
+                uploadTugasForm: { tugasId: '', tugasJudul: '', existingSub: null, uploadMode: 'file', externalLink: '', hasReadyFile: false, fileName: '', mimeType: '', fileSizeText: '', compressedInfo: '', statusText: '', errorText: '', progress: 0, isDragging: false, isPreparing: false, isUploading: false },
                 showFilePreviewModal: false,
                 filePreview: { name: '', mimeType: '', blobUrl: '', isImage: false, isPdf: false },
                 showDeleteConfirmModal: false, itemToDelete: { sheet: '', id: '', title: '' },
@@ -1419,7 +1597,7 @@
                     const mime = String(file.type || '').toLowerCase();
                     if (mime === 'image/gif' || mime === 'image/svg+xml') return false;
                     if (mime.startsWith('image/')) return true;
-                    return /\.(jpe?g|png|webp|bmp)$/i.test(fileName || file.name || '');
+                    return /\.(jpe?g|png|webp|bmp|heic|heif|jfif|avif)$/i.test(fileName || file.name || '');
                 },
 
                 readFileAsDataUrl(blob) {
@@ -1436,18 +1614,30 @@
                     if (!this.isCompressibleImage(rawBlob, originalName) || rawBlob.size <= 550 * 1024) {
                         return { blob: rawBlob, name: originalName, mimeType: inferMimeType(originalName, rawBlob.type), compressed: false, originalSize: rawBlob.size, finalSize: rawBlob.size };
                     }
-                    const objectUrl = URL.createObjectURL(rawBlob);
+                    let objectUrl = null;
+                    let bitmap = null;
                     try {
-                        const img = await new Promise((resolve, reject) => {
-                            const image = new Image();
-                            image.onload = () => resolve(image);
-                            image.onerror = () => reject(new Error('Format gambar tidak didukung Canvas.'));
-                            image.src = objectUrl;
-                        });
+                        let sourceImg = null;
+                        if (typeof createImageBitmap === 'function') {
+                            try {
+                                bitmap = await createImageBitmap(rawBlob);
+                                sourceImg = bitmap;
+                            } catch { bitmap = null; }
+                        }
+                        if (!sourceImg) {
+                            objectUrl = URL.createObjectURL(rawBlob);
+                            sourceImg = await new Promise((resolve, reject) => {
+                                const image = new Image();
+                                const loadTimer = setTimeout(() => reject(new Error('Timeout membaca gambar.')), 15000);
+                                image.onload = () => { clearTimeout(loadTimer); resolve(image); };
+                                image.onerror = () => { clearTimeout(loadTimer); reject(new Error('Format gambar tidak didukung Canvas.')); };
+                                image.src = objectUrl;
+                            });
+                        }
 
                         const renderToBlob = (maxDim, quality) => new Promise((resolve, reject) => {
-                            let w = img.naturalWidth || img.width;
-                            let h = img.naturalHeight || img.height;
+                            let w = sourceImg.naturalWidth || sourceImg.width;
+                            let h = sourceImg.naturalHeight || sourceImg.height;
                             if (!w || !h) return reject(new Error('Dimensi gambar tidak valid.'));
                             if (w > maxDim || h > maxDim) {
                                 if (w >= h) { h = Math.max(1, Math.round(h * (maxDim / w))); w = maxDim; }
@@ -1459,7 +1649,7 @@
                             const ctx = canvas.getContext('2d');
                             ctx.fillStyle = '#ffffff';
                             ctx.fillRect(0, 0, w, h);
-                            ctx.drawImage(img, 0, 0, w, h);
+                            ctx.drawImage(sourceImg, 0, 0, w, h);
 
                             const fallbackDataUrl = () => {
                                 try {
@@ -1501,7 +1691,8 @@
                         console.warn('Skip kompresi otomatis:', e.message);
                         return { blob: rawBlob, name: originalName, mimeType: inferMimeType(originalName, rawBlob.type), compressed: false, originalSize: rawBlob.size, finalSize: rawBlob.size };
                     } finally {
-                        URL.revokeObjectURL(objectUrl);
+                        if (bitmap && typeof bitmap.close === 'function') { try { bitmap.close(); } catch {} }
+                        if (objectUrl) { try { URL.revokeObjectURL(objectUrl); } catch {} }
                     }
                 },
 
@@ -1547,7 +1738,9 @@
                                 if (onProgress) onProgress(100);
                                 resolve(json.secure_url);
                             } else {
-                                reject(new Error(json.error?.message || `Cloudinary HTTP ${xhr.status}`));
+                                const err = new Error(json.error?.message || `Cloudinary HTTP ${xhr.status}`);
+                                err.httpStatus = xhr.status;
+                                reject(err);
                             }
                         };
                         xhr.onerror = () => reject(new Error('Koneksi ke server cloud terputus.'));
@@ -1586,7 +1779,9 @@
                     if (hasCloudinary && workingBlob) {
                         const isRawDoc = /\.(docx?|xlsx?|pptx?|zip|rar|txt|csv|pdf)$/i.test(workingName);
                         const endpoints = isRawDoc ? ['raw', 'auto'] : ['auto', 'raw'];
+                        let abortCloudinary = false;
                         for (const resourceType of endpoints) {
+                            if (abortCloudinary) break;
                             for (let attempt = 0; attempt < 2; attempt++) {
                                 try {
                                     if (onStatus) onStatus(attempt > 0 ? 'Mencoba ulang upload cloud...' : 'Mengunggah file ke server cloud...');
@@ -1598,17 +1793,23 @@
                                     const secureUrl = await this.uploadToCloudinaryWithProgress(
                                         `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/upload`,
                                         formData,
-                                        60000,
+                                        35000,
                                         onProgress
                                     );
                                     return { success: true, url: secureUrl, fileName: workingName };
                                 } catch (e) {
                                     cloudinaryError = e.message;
-                                    if (attempt === 0) await new Promise(r => setTimeout(r, 800));
+                                    // Fast-fail pada 401/403/404 (konfigurasi cloud salah) langsung fallback ke Firebase
+                                    if (e && (e.httpStatus === 401 || e.httpStatus === 403 || e.httpStatus === 404)) {
+                                        abortCloudinary = true;
+                                        break;
+                                    }
+                                    if (e && e.httpStatus === 400) break; // coba endpoint satunya tanpa retry ganda
+                                    if (attempt === 0) await new Promise(r => setTimeout(r, 700));
                                 }
                             }
                         }
-                        console.warn('Cloudinary gagal, mencoba fallback Firebase Chunked:', cloudinaryError);
+                        console.warn('Cloudinary gagal, otomatis fallback ke Firebase Chunked:', cloudinaryError);
                     }
 
                     // Fallback ke penyimpanan Firebase RTDB (otomatis chunked hingga 12MB!)
@@ -1634,7 +1835,8 @@
                         name: workingName,
                         mimeType: workingMime,
                         data: workingBase64,
-                        onProgress
+                        onProgress,
+                        onStatus
                     });
                     if (!data || !data.url) {
                         throw new Error('Gagal menyimpan file ke server.');
@@ -2330,21 +2532,22 @@
                 },
                 isDeadlinePassed(deadlineStr) {
                     if (!deadlineStr) return false;
-                    const now = new Date();
-                    const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                    if (dbHelpers.isExpiredWib(deadlineStr)) return true;
                     const m = String(deadlineStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-                    if (m) return todayYmd > `${m[1]}-${m[2]}-${m[3]}`;
+                    if (m) return false;
                     const dl = new Date(deadlineStr);
                     if (isNaN(dl.getTime())) return false;
                     const dlYmd = `${dl.getFullYear()}-${String(dl.getMonth() + 1).padStart(2, '0')}-${String(dl.getDate()).padStart(2, '0')}`;
-                    return todayYmd > dlYmd;
+                    return dbHelpers.todayWibYmd() > dlYmd;
                 },
                 openUploadTugasModal(tugas) {
                     _rawUploadStore.tugas = null;
                     _rawUploadStore.tugasUploadedCache = null;
+                    const existingSub = this.getStudentSubmission(tugas);
                     this.uploadTugasForm = {
                         tugasId: tugas.id,
                         tugasJudul: tugas.judul || '',
+                        existingSub: existingSub || null,
                         uploadMode: 'file',
                         externalLink: '',
                         hasReadyFile: false,
@@ -2368,6 +2571,23 @@
                     }, 30);
                 },
 
+                clearTugasSelectedFile() {
+                    if (this.uploadTugasForm.isUploading || this.uploadTugasForm.isPreparing) return;
+                    _rawUploadStore.tugas = null;
+                    _rawUploadStore.tugasUploadedCache = null;
+                    this.uploadTugasForm.hasReadyFile = false;
+                    this.uploadTugasForm.fileName = '';
+                    this.uploadTugasForm.mimeType = '';
+                    this.uploadTugasForm.fileSizeText = '';
+                    this.uploadTugasForm.compressedInfo = '';
+                    this.uploadTugasForm.errorText = '';
+                    this.uploadTugasForm.progress = 0;
+                    const inp = document.getElementById('inputUploadTugasFile');
+                    const cam = document.getElementById('inputUploadTugasCam');
+                    if (inp) inp.value = '';
+                    if (cam) cam.value = '';
+                },
+
                 async selectTugasFileRaw(f) {
                     if (!f) return;
                     _rawUploadStore.tugas = null;
@@ -2385,9 +2605,10 @@
 
                         const hasCloudinary = Boolean(this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset);
                         const isImg = this.isCompressibleImage(f, f.name);
+                        const maxRawMB = isImg ? 40 : 25;
 
-                        if (f.size > 25 * 1024 * 1024) {
-                            this.uploadTugasForm.errorText = `File terlalu besar (${this.formatFileSize(f.size)}). Maksimal 25MB — untuk video/file besar gunakan tab "Link Drive/Canva" di atas.`;
+                        if (f.size > maxRawMB * 1024 * 1024) {
+                            this.uploadTugasForm.errorText = `File terlalu besar (${this.formatFileSize(f.size)}). Maksimal ${maxRawMB}MB — untuk video/file besar gunakan tab "Link Drive/Canva" di atas.`;
                             return;
                         }
 
@@ -2858,15 +3079,19 @@
 
 <body class="bg-slate-50 text-slate-800" x-data="lmsApp()">
     <!-- Splash Screen -->
-    <div x-show="!isAppReady" class="fixed inset-0 z-[999] flex flex-col items-center justify-center bg-gradient-to-br from-[#1e3a8a] to-[#047857]">
+    <div x-show="!isAppReady" class="fixed inset-0 z-[999] flex flex-col items-center justify-center bg-gradient-to-br from-[#1e3a8a] to-[#047857] lms-hero-grad">
         <div class="animate-spin rounded-full h-10 w-10 border-4 border-white border-t-transparent mb-4"></div>
         <p class="text-white text-[10px] font-bold tracking-[3px] uppercase animate-pulse">Memuat Sistem...</p>
     </div>
 
     <!-- Login Screen -->
-    <div x-show="isAppReady && !isLoggedIn" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-br from-[#1e3a8a] to-[#047857] overflow-y-auto py-6 px-4">
-        <div class="relative w-full max-w-[430px] bg-white rounded-2xl shadow-2xl p-6 sm:p-9 my-auto transition-all transform scale-100">
-            <div class="flex flex-col items-center text-center mb-6 sm:mb-7">
+    <div x-show="isAppReady && !isLoggedIn" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-br from-[#1e3a8a] to-[#047857] lms-hero-grad overflow-y-auto py-6 px-4">
+        <div class="relative w-full max-w-[430px] bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 sm:p-9 my-auto transition-all transform scale-100">
+            <button type="button" @click="toggleTheme()" :title="isDarkMode ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'" :aria-label="isDarkMode ? 'Mode Terang' : 'Mode Gelap'" class="absolute top-4 right-4 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[10px] font-black uppercase tracking-wider transition-all">
+                <i class="text-sm" :class="isDarkMode ? 'ph-fill ph-sun text-amber-500' : 'ph-fill ph-moon text-[#1e3a8a]'"></i>
+                <span x-text="isDarkMode ? 'Terang' : 'Gelap'"></span>
+            </button>
+            <div class="flex flex-col items-center text-center mb-6 sm:mb-7 pt-3 sm:pt-2">
                 <template x-if="data.settings.showLogo && data.settings.logoUrl">
                     <img :src="data.settings.logoUrl" alt="Logo Institusi" class="h-16 sm:h-24 w-auto logo-maintain mb-3 mx-auto drop-shadow-sm rounded-lg">
                 </template>
@@ -2896,7 +3121,7 @@
                     <div x-show="loginLoading" class="animate-spin rounded-full h-5 w-5 border-b-2 border-white" style="display: none;"></div>
                 </button>
             </form>
-            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.4 • Universal Upload Ready</p>
+            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.5 • Dark Mode &amp; Universal Upload</p>
         </div>
     </div>
 
@@ -2906,7 +3131,7 @@
         <div x-show="mobileMenuOpen" @click="mobileMenuOpen = false" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-30 md:hidden" style="display: none;"></div>
 
         <!-- Sidebar Navigation (Desktop & Mobile Drawer) -->
-        <aside :class="mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'" class="fixed md:static inset-y-0 left-0 flex flex-col w-64 bg-[#0f172a] text-white shrink-0 shadow-xl z-40 transition-transform duration-200">
+        <aside :class="mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'" class="fixed md:static inset-y-0 left-0 flex flex-col w-64 md:w-56 lg:w-64 bg-[#0f172a] text-white shrink-0 shadow-xl z-40 transition-transform duration-200">
             <div class="flex flex-col items-center justify-center min-h-[64px] py-4 border-b border-slate-800 px-4 text-center relative">
                 <button @click="mobileMenuOpen = false" class="md:hidden absolute top-4 right-4 text-slate-400 hover:text-white"><i class="ph-bold ph-x text-lg"></i></button>
                 <template x-if="data.settings.showLogo && data.settings.logoUrl">
@@ -2951,6 +3176,10 @@
                     </div>
                 </div>
                 <div class="space-y-2">
+                    <button type="button" @click="toggleTheme()" class="w-full py-2.5 bg-slate-800/50 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl transition-all text-[11px] font-black uppercase flex items-center justify-center">
+                        <i class="mr-2 text-sm" :class="isDarkMode ? 'ph-fill ph-sun text-amber-400' : 'ph-fill ph-moon text-blue-300'"></i>
+                        <span x-text="isDarkMode ? 'Mode Terang' : 'Mode Gelap'"></span>
+                    </button>
                     <button @click="openChangePasswordModal(); mobileMenuOpen = false" class="w-full py-2.5 bg-slate-800/50 hover:bg-[#1e3a8a] text-slate-400 hover:text-white rounded-xl transition-all text-[11px] font-black uppercase flex items-center justify-center">
                         <i class="ph-bold ph-lock-key mr-2"></i> Ganti Password
                     </button>
@@ -2962,17 +3191,21 @@
         </aside>
 
         <!-- Main Content Area -->
-        <div class="flex-1 flex flex-col h-app-screen overflow-hidden">
+        <div class="flex-1 min-w-0 flex flex-col h-app-screen overflow-hidden">
             <!-- Header Desktop & Mobile -->
-            <header class="flex bg-white h-14 md:h-16 items-center justify-between px-3.5 md:px-8 shadow-sm border-b border-slate-100 shrink-0">
+            <header class="flex bg-white h-14 md:h-16 items-center justify-between px-3.5 md:px-6 lg:px-8 shadow-sm border-b border-slate-100 shrink-0 gap-2">
                 <div class="flex items-center space-x-2.5 min-w-0">
                     <button @click="mobileMenuOpen = true" class="md:hidden p-2 bg-slate-50 text-slate-700 rounded-xl border border-slate-200 shrink-0">
                         <i class="ph-bold ph-list text-xl"></i>
                     </button>
-                    <h2 class="text-xs font-black text-slate-800 uppercase tracking-[1.5px] md:tracking-[2px] truncate" x-text="getMenuLabel(activeTab)"></h2>
+                    <h2 class="text-xs font-black text-slate-800 uppercase tracking-[1.2px] md:tracking-[2px] truncate" x-text="getMenuLabel(activeTab)"></h2>
                 </div>
-                <div class="flex items-center space-x-2 md:space-x-4 shrink-0">
-                    <span class="hidden sm:inline-block text-[11px] font-bold text-slate-500 bg-slate-50 px-4 py-2 rounded-full border border-slate-100" x-text="getCurrentDate()"></span>
+                <div class="flex items-center space-x-2 md:space-x-3 shrink-0">
+                    <span class="hidden lg:inline-block text-[11px] font-bold text-slate-500 bg-slate-50 px-4 py-2 rounded-full border border-slate-100" x-text="getCurrentDate()"></span>
+                    <button type="button" @click="toggleTheme()" :title="isDarkMode ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'" :aria-label="isDarkMode ? 'Mode Terang' : 'Mode Gelap'" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 md:py-2.5 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-xl transition shadow-sm border border-slate-100 text-[11px] font-black">
+                        <i class="text-lg" :class="isDarkMode ? 'ph-fill ph-sun text-amber-500' : 'ph-fill ph-moon text-[#1e3a8a]'"></i>
+                        <span class="hidden sm:inline uppercase tracking-wide text-[10px]" x-text="isDarkMode ? 'Terang' : 'Gelap'"></span>
+                    </button>
                     <button @click="refreshData()" class="p-2 md:p-2.5 bg-slate-50 text-[#1e3a8a] hover:bg-blue-50 rounded-xl transition shadow-sm border border-slate-100" title="Refresh Data">
                         <i class="ph-bold ph-arrows-clockwise text-lg" :class="(isLoading || isSyncingBg) && 'animate-spin'"></i>
                     </button>
@@ -3073,7 +3306,7 @@
                                     class="px-3.5 py-2 rounded-xl text-[11px] font-black uppercase tracking-wide shrink-0 transition-colors" x-text="d"></button>
                             </template>
                         </div>
-                        <div class="grid grid-cols-1 md:grid-cols-5 gap-4 md:gap-5">
+                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 md:gap-5">
                             <template x-for="h in ['Senin','Selasa','Rabu','Kamis','Jumat']" :key="h">
                                 <div :class="(jadwalMobileDay === 'Semua' || jadwalMobileDay === h) ? 'block' : 'hidden md:block'" class="bg-white rounded-2xl border border-slate-200 p-4 md:p-5 shadow-sm min-h-[160px] md:min-h-[200px]">
                                     <h4 class="text-[11px] font-black text-[#1e3a8a] uppercase mb-4 pb-3 border-b border-slate-100 flex justify-between items-center">
@@ -3576,7 +3809,7 @@
                                 <button @click="openMateriModal()" class="bg-[#1e3a8a] text-white px-5 py-2 rounded-xl text-xs font-bold flex items-center"><i class="ph-bold ph-plus mr-1.5 text-base"></i> Tambah Materi</button>
                             </div>
                         </div>
-                        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
                             <template x-for="materi in getFilteredMateri(true)" :key="materi.id">
                                 <div @click="openDetailMateri(materi)" class="bg-white rounded-3xl overflow-hidden shadow-sm border border-slate-200 group flex flex-col p-5 hover:shadow-xl hover:-translate-y-1 cursor-pointer">
                                     <div class="flex justify-between items-start mb-4">
@@ -3806,7 +4039,7 @@
                                 </div>
 
                                 <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Nama Institusi</label><input type="text" x-model="data.settings.namaInstitusi" required class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"></div>
-                                <div class="grid grid-cols-2 gap-6">
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
                                     <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Tahun Ajaran</label><input type="text" x-model="data.settings.tahunAjaran" required class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"></div>
                                     <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Semester</label><select x-model="data.settings.semester" class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"><option value="Ganjil">Ganjil</option><option value="Genap">Genap</option></select></div>
                                 </div>
@@ -3963,8 +4196,8 @@
     </div>
     
     <!-- MODALS UI -->
-    <div x-show="showDeleteConfirmModal" class="fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-xs text-center border border-slate-100">
+    <div x-show="showDeleteConfirmModal" class="fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-3" style="display: none;">
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-xs text-center border border-slate-100">
             <div class="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-5 border-4 border-red-100"><i class="ph-bold ph-trash text-3xl"></i></div>
             <h3 class="text-sm font-black text-slate-800 mb-2 uppercase tracking-widest">Hapus Data?</h3><p class="text-[11px] text-slate-500 mb-3 font-medium">Anda yakin ingin menghapus data ini secara permanen?</p><p class="text-[11px] font-bold text-red-500 mb-8 truncate px-2 p-2 bg-red-50 rounded-lg" x-text="itemToDelete.title"></p>
             <div class="flex space-x-3"><button @click="showDeleteConfirmModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase tracking-wider hover:bg-slate-100">Batal</button><button @click="executeDelete()" class="flex-1 py-3 bg-[#e11d48] text-white rounded-xl text-[11px] font-black uppercase tracking-wider hover:bg-[#be123c]">Hapus</button></div>
@@ -4023,7 +4256,7 @@
 
     <!-- Modal Informasi -->
     <div x-show="showInformasiModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-2xl m-4 border border-slate-100 flex flex-col max-h-[90vh]">
+        <div class="bg-white rounded-3xl shadow-2xl p-5 sm:p-8 w-full max-w-2xl m-3 sm:m-4 border border-slate-100 flex flex-col max-h-[90dvh]">
             <div class="flex justify-between items-center mb-6 shrink-0"><h3 class="text-sm font-black text-slate-800 uppercase" x-text="informasiForm.isEdit ? 'Ubah Pengumuman' : 'Buat Pengumuman Baru'"></h3></div>
             <div class="flex-1 overflow-y-auto custom-scrollbar pr-2 mb-4">
                 <form id="informasiFormId" @submit.prevent="saveRecord('Informasi', { ...informasiForm, kelasTarget: informasiForm.kelasTarget.join(', ') }, () => { showInformasiModal = false })" class="space-y-4">
@@ -4091,8 +4324,8 @@
         </div>
     </div>
 
-    <div x-show="showLogoutModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-xs text-center border border-slate-100">
+    <div x-show="showLogoutModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-3" style="display: none;">
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-xs text-center border border-slate-100">
             <div class="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-5 border-4 border-red-100"><i class="ph-bold ph-warning-circle text-3xl"></i></div>
             <h3 class="text-sm font-black text-slate-800 mb-2 uppercase tracking-widest">Keluar Aplikasi?</h3><p class="text-[11px] text-slate-500 mb-8 font-medium">Sesi Anda akan diakhiri dan butuh login ulang nanti.</p>
             <div class="flex space-x-3"><button @click="showLogoutModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-xs font-black uppercase">Batal</button><button @click="logout()" class="flex-1 py-3 bg-[#e11d48] text-white rounded-xl text-xs font-black uppercase">Keluar</button></div>
@@ -4116,7 +4349,16 @@
                 <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Kumpulkan Jawaban Tugas</h3>
                 <button type="button" :disabled="uploadTugasForm.isUploading" @click="showUploadTugasModal = false" class="text-slate-400 hover:text-red-500 disabled:opacity-40"><i class="ph-bold ph-x text-lg"></i></button>
             </div>
-            <p x-show="uploadTugasForm.tugasJudul" class="text-[11px] font-bold text-[#1e3a8a] mb-4 truncate" x-text="uploadTugasForm.tugasJudul"></p>
+            <p x-show="uploadTugasForm.tugasJudul" class="text-[11px] font-bold text-[#1e3a8a] mb-3 truncate" x-text="uploadTugasForm.tugasJudul"></p>
+
+            <!-- Info berkas tersimpan sebelumnya jika siswa melakukan revisi/upload ulang -->
+            <div x-show="uploadTugasForm.existingSub && uploadTugasForm.existingSub.url" class="mb-3 p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-2" style="display:none">
+                <div class="min-w-0 flex items-center text-[10px] font-bold text-emerald-700">
+                    <i class="ph-fill ph-check-circle text-sm mr-1.5 shrink-0"></i>
+                    <span class="truncate" x-text="'Terkumpul: ' + (uploadTugasForm.existingSub?.name || 'File jawaban')"></span>
+                </div>
+                <button type="button" @click="openFileLink(uploadTugasForm.existingSub.url, uploadTugasForm.existingSub.name)" class="shrink-0 px-2.5 py-1 bg-white border border-emerald-200 text-emerald-700 rounded-lg text-[10px] font-black uppercase">Lihat</button>
+            </div>
 
             <!-- Tab Mode: File/Foto vs Link Drive -->
             <div class="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl mb-4">
@@ -4129,31 +4371,36 @@
             </div>
 
             <form @submit.prevent="processUploadTugas()" class="space-y-4">
-                <!-- Mode 1: Upload File / Foto -->
+                <!-- Mode 1: Upload File / Foto (Native Label + sr-only input agar 100% lancar di iOS/iPadOS Safari & Android WebView) -->
                 <div x-show="uploadTugasForm.uploadMode === 'file'" class="space-y-3">
-                    <input id="inputUploadTugasFile" type="file" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" class="hidden" @change="handleTugasFileUpload($event)">
-                    <input id="inputUploadTugasCam" type="file" accept="image/*" capture="environment" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" class="hidden" @change="handleTugasFileUpload($event)">
+                    <input id="inputUploadTugasFile" type="file" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" class="sr-only" @change="handleTugasFileUpload($event)">
+                    <input id="inputUploadTugasCam" type="file" accept="image/*" capture="environment" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" class="sr-only" @change="handleTugasFileUpload($event)">
 
-                    <div @dragover.prevent="uploadTugasForm.isDragging = true"
+                    <label for="inputUploadTugasFile"
+                         @dragover.prevent="uploadTugasForm.isDragging = true"
                          @dragleave.prevent="uploadTugasForm.isDragging = false"
                          @drop.prevent="handleTugasDrop($event)"
-                         @click="!uploadTugasForm.isUploading && !uploadTugasForm.isPreparing && document.getElementById('inputUploadTugasFile').click()"
-                         :class="uploadTugasForm.isDragging ? 'border-[#1e3a8a] bg-blue-50/70' : (uploadTugasForm.hasReadyFile ? 'border-emerald-400 bg-emerald-50/30' : 'border-emerald-200 hover:bg-emerald-50/40')"
-                         class="border-2 border-dashed rounded-2xl p-6 flex flex-col items-center justify-center text-center cursor-pointer transition-colors">
+                         :class="[uploadTugasForm.isDragging ? 'border-[#1e3a8a] bg-blue-50/70' : (uploadTugasForm.hasReadyFile ? 'border-emerald-400 bg-emerald-50/30' : 'border-emerald-200 hover:bg-emerald-50/40'), (uploadTugasForm.isUploading || uploadTugasForm.isPreparing) ? 'pointer-events-none opacity-75' : 'cursor-pointer']"
+                         class="border-2 border-dashed rounded-2xl p-5 sm:p-6 flex flex-col items-center justify-center text-center transition-colors select-none">
                         <i x-show="!uploadTugasForm.isPreparing && !uploadTugasForm.hasReadyFile" class="ph-fill ph-file-arrow-up text-5xl text-[#10b981] mb-2"></i>
                         <i x-show="!uploadTugasForm.isPreparing && uploadTugasForm.hasReadyFile" class="ph-fill ph-check-circle text-5xl text-[#10b981] mb-2" style="display:none"></i>
                         <div x-show="uploadTugasForm.isPreparing" class="animate-spin rounded-full h-9 w-9 border-b-2 border-[#10b981] mb-3" style="display:none"></div>
                         <p class="text-xs font-black text-slate-700 break-all px-2" x-text="uploadTugasForm.fileName || 'Pilih atau Tarik (Drag & Drop) File ke Sini'"></p>
                         <p x-show="uploadTugasForm.fileSizeText" class="text-[10px] font-bold text-emerald-700 mt-1" x-text="'Siap kirim • ' + uploadTugasForm.fileSizeText"></p>
                         <p x-show="!uploadTugasForm.fileName" class="text-[10px] text-slate-400 mt-1 leading-relaxed">Foto, PDF, Word, Excel, PPT, ZIP (foto kamera HP/iPad otomatis dikompres)</p>
-                    </div>
+                    </label>
 
                     <div class="grid grid-cols-2 gap-2">
-                        <button type="button" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" @click="document.getElementById('inputUploadTugasFile').click()" class="py-2.5 px-3 bg-blue-50 hover:bg-blue-100 text-[#1e3a8a] rounded-xl text-[11px] font-black flex items-center justify-center disabled:opacity-50">
+                        <label for="inputUploadTugasFile" :class="(uploadTugasForm.isUploading || uploadTugasForm.isPreparing) ? 'pointer-events-none opacity-50' : 'cursor-pointer'" class="py-2.5 px-3 bg-blue-50 hover:bg-blue-100 text-[#1e3a8a] rounded-xl text-[11px] font-black flex items-center justify-center select-none transition-colors">
                             <i class="ph-bold ph-folder-open mr-1.5 text-base"></i> Pilih File / Galeri
-                        </button>
-                        <button type="button" :disabled="uploadTugasForm.isUploading || uploadTugasForm.isPreparing" @click="document.getElementById('inputUploadTugasCam').click()" class="py-2.5 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl text-[11px] font-black flex items-center justify-center disabled:opacity-50">
+                        </label>
+                        <label for="inputUploadTugasCam" :class="(uploadTugasForm.isUploading || uploadTugasForm.isPreparing) ? 'pointer-events-none opacity-50' : 'cursor-pointer'" class="py-2.5 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl text-[11px] font-black flex items-center justify-center select-none transition-colors">
                             <i class="ph-bold ph-camera mr-1.5 text-base"></i> Foto Kamera
+                        </label>
+                    </div>
+                    <div x-show="uploadTugasForm.hasReadyFile && !uploadTugasForm.isUploading" class="flex justify-end" style="display:none">
+                        <button type="button" @click="clearTugasSelectedFile()" class="text-[10px] font-bold text-red-500 hover:underline flex items-center">
+                            <i class="ph-bold ph-x-circle mr-1"></i> Hapus pilihan file
                         </button>
                     </div>
                 </div>
@@ -4236,7 +4483,7 @@
 
     <!-- Modals Manajemen Data -->
     <div x-show="showTugasModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-lg m-4 border border-slate-100 max-h-[90vh] overflow-y-auto custom-scrollbar">
+        <div class="bg-white rounded-3xl shadow-2xl p-5 sm:p-8 w-full max-w-lg m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
             <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-6" x-text="tugasForm.isEdit ? 'Ubah Penugasan' : 'Buat Penugasan Baru'"></h3>
             <form @submit.prevent="saveRecord('Tugas', { ...tugasForm, kelasTarget: tugasForm.kelasTarget.join(', ') }, () => { showTugasModal = false })" class="space-y-4">
                 <div>
@@ -4297,7 +4544,7 @@
     </div>
 
     <div x-show="showJadwalModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-lg m-4 border border-slate-100 max-h-[90vh] overflow-y-auto custom-scrollbar">
+        <div class="bg-white rounded-3xl shadow-2xl p-5 sm:p-8 w-full max-w-lg m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
             <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest mb-6" x-text="jadwalForm.isEdit ? 'Edit Jadwal' : 'Tambah Jadwal'"></h3>
             <form @submit.prevent="saveRecord('Jadwal', { ...jadwalForm, kelasTarget: jadwalForm.kelasTarget.join(', ') }, () => { showJadwalModal = false })" class="space-y-4">
                 <div class="grid grid-cols-2 gap-4"><div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Hari</label><select x-model="jadwalForm.hari" class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-slate-50"><option value="Senin">Senin</option><option value="Selasa">Selasa</option><option value="Rabu">Rabu</option><option value="Kamis">Kamis</option><option value="Jumat">Jumat</option></select></div><div><label class="block text-[9px] font-black text-slate-400 mb-1 ml-1 uppercase">Pukul</label><input type="text" x-model="jadwalForm.jam" placeholder="07:00-08:30" required class="w-full px-4 py-3 text-xs border border-slate-200 rounded-xl outline-none font-bold bg-slate-50"></div></div>
@@ -4343,7 +4590,7 @@
     </div>
 
     <div x-show="showMateriModal" class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-lg m-4 border border-slate-100 max-h-[90vh] overflow-y-auto custom-scrollbar">
+        <div class="bg-white rounded-3xl shadow-2xl p-5 sm:p-8 w-full max-w-lg m-3 sm:m-4 border border-slate-100 max-h-[90dvh] overflow-y-auto custom-scrollbar">
             <h3 class="text-[13px] font-black text-slate-800 uppercase tracking-wider mb-6" x-text="materiForm.isEdit ? 'Edit Info Materi' : 'Buat & Upload Materi'"></h3>
             <form @submit.prevent="saveRecord('Materi', { ...materiForm, kelasTarget: materiForm.kelasTarget.join(', ') }, () => { showMateriModal = false })" class="space-y-4">
                 <div>
@@ -4378,12 +4625,12 @@
     </div>
 
     <div x-show="showBerkasModal" class="fixed inset-0 z-[115] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm" style="display: none;">
-        <div class="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-lg m-4 border border-slate-100 flex flex-col max-h-[90vh]">
+        <div class="bg-white rounded-3xl shadow-2xl p-5 sm:p-8 w-full max-w-lg m-3 sm:m-4 border border-slate-100 flex flex-col max-h-[90dvh]">
             <div class="mb-4 shrink-0 border-b border-slate-100 pb-4"><h3 class="text-sm font-black text-slate-800 uppercase">Upload Perangkat Pembelajaran</h3><template x-if="!berkasForm.isManual"><p class="text-[11px] font-bold text-[#1e3a8a] mt-1" x-text="berkasForm.mapel + ' - Kelas ' + (Array.isArray(berkasForm.kelasTarget) ? berkasForm.kelasTarget.join(', ') : berkasForm.kelasTarget)"></p></template></div>
             <div class="flex-1 overflow-y-auto custom-scrollbar pr-2 mb-2">
                 <form id="berkasFormId" @submit.prevent="saveBerkas()" class="space-y-4">
                     <template x-if="berkasForm.isManual">
-                        <div class="grid grid-cols-2 gap-4 p-4 bg-blue-50/50 rounded-2xl border border-blue-100 mb-2">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 bg-blue-50/50 rounded-2xl border border-blue-100 mb-2">
                             <div>
                                 <label class="block text-[9px] font-black text-[#1e3a8a] mb-1.5 uppercase">Mata Pelajaran</label>
                                 <select x-model="berkasForm.mapel" required class="w-full px-3 py-2 text-xs border border-blue-200 rounded-lg outline-none font-bold bg-white">
