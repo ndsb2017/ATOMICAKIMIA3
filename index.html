@@ -194,11 +194,13 @@
             tugas: null,
             tugasUploadedCache: null,
             chat: null,
+            chatPasted: null,
             general: null,
             modulAjar: null,
             prosem: null,
             prota: null
         };
+        const _chatImagePreviewCache = {};
 
         // Konversi DataURL -> Blob murni JS (anti gagal fetch(data:) >2MB di iOS/iPadOS Safari)
         function dataUrlToBlob(dataUrl, fallbackMime = 'application/octet-stream') {
@@ -290,6 +292,7 @@
             "Sejarah", "Seni Rupa", "Sosiologi"
         ];
         const DEFAULT_KELAS_LIST = ['X.1','X.2','X.3','X.4','XI.1','XI.2','XI.3','XI.4','XII.1','XII.2','XII.3','XII.4'];
+        const DEFAULT_MAINTENANCE_MSG = "Sistem LMS sedang menjalani pemeliharaan berkala untuk peningkatan performa dan keamanan layanan. Selama proses berlangsung, akses sementara hanya tersedia untuk Administrator. Mohon maaf atas ketidaknyamanannya, silakan coba kembali beberapa saat lagi.";
 
         const fbApi = {
             url(path = '') {
@@ -459,6 +462,11 @@
                 const out = { id: u.id, nama: u.nama || '', role: u.role || 'Siswa', info: u.info || '', status: u.status || 'Aktif' };
                 if (viewerRole === 'admin' || viewerRole === 'guru') out.username = u.username || '';
                 return out;
+            },
+            isMaintenanceActive(settingsObj) {
+                if (!settingsObj || typeof settingsObj !== 'object') return false;
+                const v = settingsObj.maintenanceMode;
+                return v === true || String(v).trim().toLowerCase() === 'true';
             }
         };
 
@@ -470,23 +478,32 @@
                 const saved = dbHelpers.getSavedSession();
                 if (!saved || !saved.id) return { authenticated: false };
                 try {
-                    const user = await fbApi.get(`Pengguna/${encodeURIComponent(saved.id)}`);
+                    const [user, dbPengaturan] = await Promise.all([
+                        fbApi.get(`Pengguna/${encodeURIComponent(saved.id)}`),
+                        fbApi.get('Pengaturan').catch(() => null)
+                    ]);
                     if (!user || String(user.status || '').trim().toLowerCase() !== 'aktif') {
                         dbHelpers.clearSession();
                         this.currentUser = null;
-                        return { authenticated: false };
+                        return { authenticated: false, settings: dbPengaturan || null };
+                    }
+                    const roleLower = String(user.role || 'siswa').toLowerCase();
+                    if (dbHelpers.isMaintenanceActive(dbPengaturan) && roleLower !== 'admin') {
+                        dbHelpers.clearSession();
+                        this.currentUser = null;
+                        return { authenticated: false, maintenanceBlocked: true, settings: dbPengaturan };
                     }
                     const profile = {
                         id: String(user.id),
                         username: String(user.username || ''),
                         nama: String(user.nama || ''),
-                        role: String(user.role || 'siswa').toLowerCase(),
+                        role: roleLower,
                         info: String(user.info || ''),
                         status: user.status
                     };
                     this.currentUser = profile;
                     dbHelpers.saveSession(profile);
-                    return { authenticated: true, user: profile };
+                    return { authenticated: true, user: profile, settings: dbPengaturan || null };
                 } catch {
                     return { authenticated: false };
                 }
@@ -499,7 +516,10 @@
                     const pwd = String(body.password || '');
                     if (!uname || !pwd) throw new Error('Username dan password wajib diisi.');
 
-                    let usersObj = await fbApi.get('Pengguna');
+                    let [usersObj, dbPengaturan] = await Promise.all([
+                        fbApi.get('Pengguna'),
+                        fbApi.get('Pengaturan').catch(() => null)
+                    ]);
                     if (!usersObj) {
                         const defaultAdmin = {
                             id: 'U-001',
@@ -519,11 +539,19 @@
                     if (!user || !ok) throw new Error('Username atau Password salah.');
                     if (String(user.status || '').trim().toLowerCase() !== 'aktif') throw new Error('Akun Anda sedang nonaktif. Hubungi Admin.');
 
+                    const roleLower = String(user.role || 'siswa').toLowerCase();
+                    if (dbHelpers.isMaintenanceActive(dbPengaturan) && roleLower !== 'admin') {
+                        const err = new Error(String((dbPengaturan && dbPengaturan.maintenanceMessage) || DEFAULT_MAINTENANCE_MSG));
+                        err.code = 'MAINTENANCE_MODE';
+                        err.settings = dbPengaturan || {};
+                        throw err;
+                    }
+
                     const profile = {
                         id: String(user.id),
                         username: String(user.username || ''),
                         nama: String(user.nama || ''),
-                        role: String(user.role || 'siswa').toLowerCase(),
+                        role: roleLower,
                         info: String(user.info || ''),
                         status: user.status
                     };
@@ -816,14 +844,20 @@
                     const dbPesan = await fbApi.get('Pesan');
                     const patchData = {};
                     const removed = [];
-                    Object.values(dbPesan || {}).filter(Boolean).forEach(p => {
-                        const s = String(p.pengirimId), r = String(p.penerimaId);
-                        if ((s === me.id && r === otherId) || (s === otherId && r === me.id)) {
-                            if (p.id) { patchData[p.id] = null; removed.push(p); }
-                        }
-                    });
+                    if (dbPesan && typeof dbPesan === 'object') {
+                        Object.entries(dbPesan).forEach(([fbKey, p]) => {
+                            if (!p || typeof p !== 'object') return;
+                            const s = String(p.pengirimId || '');
+                            const r = String(p.penerimaId || '');
+                            if ((s === me.id && r === otherId) || (s === otherId && r === me.id)) {
+                                patchData[fbKey] = null;
+                                if (p.id && String(p.id) !== String(fbKey)) patchData[String(p.id)] = null;
+                                removed.push(p);
+                            }
+                        });
+                    }
                     if (Object.keys(patchData).length) {
-                        await fbApi.patch('Pesan', patchData);
+                        await fbApi.patch('Pesan', patchData, 45000, 3);
                         await dbHelpers.cleanupOrphanFiles(removed);
                     }
                     return { success: true, deleted: removed.length };
@@ -878,6 +912,9 @@
                         showLogo: s.showLogo ? 'true' : 'false',
                         cloudinaryCloudName: String(s.cloudinaryCloudName || '').trim(),
                         cloudinaryUploadPreset: String(s.cloudinaryUploadPreset || '').trim(),
+                        maintenanceMode: s.maintenanceMode ? 'true' : 'false',
+                        maintenanceMessage: String(s.maintenanceMessage || DEFAULT_MAINTENANCE_MSG).trim(),
+                        maintenanceEstimate: String(s.maintenanceEstimate || '').trim(),
                         daftarMapel
                     });
                     return { success: true };
@@ -953,7 +990,19 @@
                     const collection = String(body.collection || '');
                     const id = String(body.id || '');
                     if (collection === 'Pengguna' && id === me.id) throw new Error('Anda tidak dapat menghapus akun sendiri yang sedang login.');
-                    const existing = await fbApi.get(`${collection}/${encodeURIComponent(id)}`);
+                    let existing = await fbApi.get(`${collection}/${encodeURIComponent(id)}`);
+                    if (collection === 'Pesan' && !existing) {
+                        const allPesan = await fbApi.get('Pesan');
+                        if (allPesan && typeof allPesan === 'object') {
+                            const match = Object.entries(allPesan).find(([k, v]) => v && (String(k) === id || String(v.id) === id));
+                            if (match) {
+                                existing = match[1];
+                                await fbApi.delete(`Pesan/${encodeURIComponent(match[0])}`);
+                                await dbHelpers.cleanupOrphanFiles(existing);
+                                return { success: true };
+                            }
+                        }
+                    }
                     await fbApi.delete(`${collection}/${encodeURIComponent(id)}`);
                     if (existing) await dbHelpers.cleanupOrphanFiles(existing);
                     return { success: true };
@@ -1005,12 +1054,19 @@
                     try {
                         if (savedSession && savedSession.id) {
                             const authRes = await apiClient.authGet().catch(() => ({ authenticated: false }));
+                            if (authRes && authRes.settings) {
+                                this.applySettingsObject(authRes.settings);
+                                try { localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(authRes.settings)); } catch {}
+                            }
                             if (authRes && authRes.authenticated && authRes.user) {
                                 this.applyAuthenticatedUser(authRes.user);
                                 await this.loadData({ silent: hydratedFromCache });
                                 this.initRealtimeChat();
                             } else {
                                 this.forceLocalLogout();
+                                if (authRes && authRes.maintenanceBlocked) {
+                                    this.openMaintenanceModal(authRes.settings);
+                                }
                             }
                         } else {
                             const pubSettings = await apiClient.dbGet('public_settings').catch(() => null);
@@ -1061,8 +1117,11 @@
                 showInfoModal: false, infoModalTitle: '', infoModalList: [],
                 isLoggedIn: false, userRole: '', userName: '', userInfo: '', userUsername: '',
                 loginForm: { username: '', password: '' }, loginError: '',
-                userId: '', activeChatUser: null, chatMessage: '', chatSearch: '', chatContactLimit: 60,
+                userId: '', activeChatUser: null, chatMessage: '', chatSearch: '', chatRoleFilter: 'Semua', chatContactLimit: 60,
                 chatUpload: { fileObj: null, fileData: null, fileName: '', mimeType: '', isUploading: false },
+                chatPendingImage: { previewUrl: '', fileName: '', mimeType: '', sizeText: '', compressedInfo: '' },
+                chatToast: '', chatToastTimer: null,
+                showClearChatModal: false, isClearingChat: false,
                 chatEventSource: null, chatReconnectTimer: null,
 
                 // Search, Filter, Pagination & Derived Cache States
@@ -1092,9 +1151,14 @@
                         showLogo: false,
                         cloudinaryCloudName: "",
                         cloudinaryUploadPreset: "",
+                        maintenanceMode: false,
+                        maintenanceMessage: DEFAULT_MAINTENANCE_MSG,
+                        maintenanceEstimate: "",
                         daftarMapel: [...DEFAULT_MAPEL_LIST]
                     }
                 },
+                showMaintenanceModal: false,
+                maintenanceNotice: { message: DEFAULT_MAINTENANCE_MSG, estimate: '', institusi: 'Sistem Akademik Terpadu' },
 
                 showUserModal: false, userForm: { id: '', username: '', password: '', nama: '', role: 'Siswa', info: '', status: 'Aktif', isEdit: false },
                 showKelasModal: false, kelasForm: { id: '', namaKelas: '', waliKelas: '', jumlahSiswa: 0, isEdit: false },
@@ -1162,10 +1226,27 @@
                     if (typeof merged.showLogo === 'string') {
                         merged.showLogo = merged.showLogo.trim().toLowerCase() === 'true';
                     }
+                    merged.maintenanceMode = dbHelpers.isMaintenanceActive(merged);
+                    if (!String(merged.maintenanceMessage || '').trim()) {
+                        merged.maintenanceMessage = DEFAULT_MAINTENANCE_MSG;
+                    }
+                    if (merged.maintenanceEstimate === undefined || merged.maintenanceEstimate === null) {
+                        merged.maintenanceEstimate = '';
+                    }
                     if (!Array.isArray(merged.daftarMapel) || merged.daftarMapel.length === 0) {
                         merged.daftarMapel = [...DEFAULT_MAPEL_LIST];
                     }
                     this.data.settings = merged;
+                },
+
+                openMaintenanceModal(settingsObj = null) {
+                    const src = settingsObj || this.data.settings || {};
+                    this.maintenanceNotice = {
+                        message: String(src.maintenanceMessage || this.data.settings.maintenanceMessage || DEFAULT_MAINTENANCE_MSG).trim(),
+                        estimate: String(src.maintenanceEstimate || this.data.settings.maintenanceEstimate || '').trim(),
+                        institusi: String(src.namaInstitusi || this.data.settings.namaInstitusi || 'Sistem Akademik Terpadu').trim()
+                    };
+                    this.showMaintenanceModal = true;
                 },
 
                 applyAuthenticatedUser(user) {
@@ -1342,7 +1423,16 @@
                             this.loginError = 'Username atau Password salah / Akun tidak aktif.';
                         }
                     } catch (err) {
-                        this.loginError = err.message || 'Gagal terhubung ke server autentikasi.';
+                        if (err && err.code === 'MAINTENANCE_MODE') {
+                            if (err.settings) {
+                                this.applySettingsObject(err.settings);
+                                try { localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(err.settings)); } catch {}
+                            }
+                            this.loginForm.password = '';
+                            this.openMaintenanceModal(err.settings);
+                        } else {
+                            this.loginError = err.message || 'Gagal terhubung ke server autentikasi.';
+                        }
                     } finally {
                         this.loginLoading = false;
                     }
@@ -1383,6 +1473,7 @@
                                 }
                             }
                             if (this.activeTab === 'chat' && this.activeChatUser) this.scrollToBottom();
+                            this.syncLocalPesanCache();
                         } catch {}
                     });
 
@@ -1396,22 +1487,23 @@
                                     const key = parts[0];
                                     if (parts.length === 1) {
                                         if (v === null) {
-                                            this.data.pesan = this.data.pesan.filter(p => p.id !== key);
+                                            this.data.pesan = this.data.pesan.filter(p => String(p.id) !== String(key));
                                         } else if (isMine(v)) {
-                                            const idx = this.data.pesan.findIndex(p => p.id === key);
+                                            const idx = this.data.pesan.findIndex(p => String(p.id) === String(key));
                                             if (idx > -1) this.data.pesan[idx] = { ...this.data.pesan[idx], ...v };
                                             else this.data.pesan.push(v);
                                         }
                                     } else if (parts.length === 2) {
-                                        const idx = this.data.pesan.findIndex(p => p.id === key);
+                                        const idx = this.data.pesan.findIndex(p => String(p.id) === String(key));
                                         if (idx > -1) this.data.pesan[idx][parts[1]] = v;
                                     }
                                 });
                             } else {
                                 const key = payload.path.replace(/^\/+/, '').split('/')[0];
-                                const idx = this.data.pesan.findIndex(p => p.id === key);
+                                const idx = this.data.pesan.findIndex(p => String(p.id) === String(key));
                                 if (idx > -1) this.data.pesan[idx] = { ...this.data.pesan[idx], ...payload.data };
                             }
+                            this.syncLocalPesanCache();
                         } catch {}
                     });
 
@@ -1501,6 +1593,13 @@
                     try {
                         const res = await apiClient.dbGet('bootstrap');
                         this.applyBootstrapPayload(res);
+                        if (this.userRole !== 'admin' && this.data.settings.maintenanceMode) {
+                            const s = res.settings || this.data.settings;
+                            try { await apiClient.authLogout(); } catch {}
+                            this.forceLocalLogout();
+                            this.openMaintenanceModal(s);
+                            return;
+                        }
                         this.saveBootstrapCache(res);
                     } catch (err) {
                         if (!silent) this.handleApiError(err, 'Sinkronisasi Gagal');
@@ -1980,6 +2079,10 @@
                     this.showDeleteConfirmModal = false;
                     if (this.itemToDelete.sheet === 'Kelas') {
                         await this.deleteKelasBesertaSiswa(this.itemToDelete.id, this.itemToDelete.title);
+                    } else if (this.itemToDelete.sheet === 'Pesan') {
+                        await this.deleteRecord('Pesan', this.itemToDelete.id, () => {
+                            this.showChatToast('Pesan berhasil dihapus permanen');
+                        });
                     } else {
                         await this.deleteRecord(this.itemToDelete.sheet, this.itemToDelete.id, () => {
                             this.showInfoList('Sukses', ['Data (beserta lampiran terkait) berhasil dihapus.']);
@@ -2003,7 +2106,8 @@
                     try {
                         await apiClient.dbDelete('delete_record', { collection: sheet, id });
                         if (sheet === 'Pesan') {
-                            this.data.pesan = (this.data.pesan || []).filter(p => p.id !== id);
+                            this.data.pesan = (this.data.pesan || []).filter(p => String(p.id) !== String(id));
+                            this.syncLocalPesanCache();
                         } else {
                             await this.reloadCollection(sheet);
                         }
@@ -2908,10 +3012,12 @@
                     return count;
                 },
 
-                // O(U + M) terindeks (jauh lebih cepat dibanding O(U x M)!)
+                // O(U + M) terindeks — pencarian multi-kata instan (Nama, Kelas/Mapel, Peran, Username)
                 getChatUsers() {
                     const myId = String(this.getMyId());
                     const search = String(this.chatSearch || '').trim().toLowerCase();
+                    const tokens = search ? search.split(/\s+/).filter(Boolean) : [];
+                    const roleFilter = String(this.chatRoleFilter || 'Semua').toLowerCase();
                     const partnerMap = new Map();
                     const msgs = this.data.pesan || [];
 
@@ -2944,7 +3050,16 @@
                         const u = users[i];
                         const uId = String(u.id);
                         if (uId === myId) continue;
-                        if (search && !`${u.nama || ''} ${u.info || ''} ${u.role || ''}`.toLowerCase().includes(search)) continue;
+                        const uRole = String(u.role || '').toLowerCase();
+                        if (roleFilter !== 'semua' && uRole !== roleFilter) continue;
+                        if (tokens.length) {
+                            const hay = `${u.nama || ''} ${u.info || ''} ${u.role || ''} ${u.username || ''}`.toLowerCase();
+                            let matched = true;
+                            for (let t = 0; t < tokens.length; t++) {
+                                if (!hay.includes(tokens[t])) { matched = false; break; }
+                            }
+                            if (!matched) continue;
+                        }
                         const info = partnerMap.get(uId);
                         result.push({
                             ...u,
@@ -2953,8 +3068,128 @@
                             unread: info ? info.unread : 0
                         });
                     }
-                    result.sort((a, b) => b.lastTs - a.lastTs || String(a.nama || '').localeCompare(String(b.nama || ''), 'id'));
-                    return search ? result : result.slice(0, this.chatContactLimit);
+                    result.sort((a, b) => {
+                        if (tokens.length) {
+                            const aStart = String(a.nama || '').toLowerCase().startsWith(search) ? 1 : 0;
+                            const bStart = String(b.nama || '').toLowerCase().startsWith(search) ? 1 : 0;
+                            if (bStart !== aStart) return bStart - aStart;
+                        }
+                        return b.lastTs - a.lastTs || String(a.nama || '').localeCompare(String(b.nama || ''), 'id');
+                    });
+                    return (tokens.length || roleFilter !== 'semua') ? result : result.slice(0, this.chatContactLimit);
+                },
+
+                showChatToast(msg) {
+                    this.chatToast = msg;
+                    if (this.chatToastTimer) clearTimeout(this.chatToastTimer);
+                    this.chatToastTimer = setTimeout(() => { this.chatToast = ''; }, 2800);
+                },
+
+                syncLocalPesanCache() {
+                    try {
+                        const key = BOOTSTRAP_CACHE_PREFIX + this.getMyId();
+                        const raw = localStorage.getItem(key);
+                        if (!raw) return;
+                        const parsed = JSON.parse(raw);
+                        parsed.pesan = (this.data.pesan || []).slice(-120);
+                        localStorage.setItem(key, JSON.stringify(parsed));
+                    } catch {}
+                },
+
+                getChatInlineImageSrc(url) {
+                    if (!url) return '';
+                    if (url.startsWith('http://') || url.startsWith('https://')) return url;
+                    return _chatImagePreviewCache[url] || '';
+                },
+
+                clearChatPendingImage() {
+                    if (this.chatPendingImage && this.chatPendingImage.previewUrl) {
+                        try { URL.revokeObjectURL(this.chatPendingImage.previewUrl); } catch {}
+                    }
+                    _rawUploadStore.chatPasted = null;
+                    this.chatPendingImage = { previewUrl: '', fileName: '', mimeType: '', sizeText: '', compressedInfo: '' };
+                },
+
+                async stageChatImageBlob(fileOrBlob, defaultName = '') {
+                    if (!fileOrBlob || !this.activeChatUser) return;
+                    const hasCloudinary = Boolean(this.data.settings.cloudinaryCloudName && this.data.settings.cloudinaryUploadPreset);
+                    if (fileOrBlob.size === 0) {
+                        this.showInfoList('Gambar Kosong', ['Gambar dari clipboard tidak terbaca.']);
+                        return;
+                    }
+                    if (fileOrBlob.size > 40 * 1024 * 1024) {
+                        this.showInfoList('Gambar Terlalu Besar', ['Maksimal ukuran gambar sebelum kompresi adalah 40MB.']);
+                        return;
+                    }
+                    const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+                    const ext = String(fileOrBlob.type || 'image/png').split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+                    const name = defaultName || fileOrBlob.name || `screenshot_${stamp}.${ext}`;
+                    try {
+                        const wrapped = new File([fileOrBlob], name, { type: fileOrBlob.type || 'image/png' });
+                        const prepared = await this.prepareSafeBlob(wrapped, hasCloudinary);
+                        this.clearChatPendingImage();
+                        _rawUploadStore.chatPasted = prepared.blob;
+                        this.chatPendingImage = {
+                            previewUrl: URL.createObjectURL(prepared.blob),
+                            fileName: prepared.name,
+                            mimeType: prepared.mimeType || 'image/png',
+                            sizeText: this.formatFileSize(prepared.finalSize),
+                            compressedInfo: prepared.compressed ? `Dikompres: ${this.formatFileSize(prepared.originalSize)} → ${this.formatFileSize(prepared.finalSize)}` : ''
+                        };
+                        this.showChatToast('Screenshot siap dikirim — tekan Enter atau tombol Kirim');
+                    } catch (err) {
+                        this.handleApiError(err, 'Gagal Memproses Gambar');
+                    }
+                },
+
+                async handleChatPaste(e) {
+                    const cd = e.clipboardData || window.clipboardData;
+                    if (!cd) return;
+                    let imageFile = null;
+                    if (cd.items && cd.items.length) {
+                        for (let i = 0; i < cd.items.length; i++) {
+                            const item = cd.items[i];
+                            if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+                                imageFile = item.getAsFile();
+                                if (imageFile) break;
+                            }
+                        }
+                    }
+                    if (!imageFile && cd.files && cd.files.length) {
+                        for (let i = 0; i < cd.files.length; i++) {
+                            if (String(cd.files[i].type || '').startsWith('image/')) {
+                                imageFile = cd.files[i];
+                                break;
+                            }
+                        }
+                    }
+                    if (imageFile) {
+                        e.preventDefault();
+                        await this.stageChatImageBlob(imageFile);
+                    }
+                },
+
+                async handleChatDrop(e) {
+                    if (!this.activeChatUser || this.chatUpload.isUploading) return;
+                    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+                    if (!f) return;
+                    if (String(f.type || '').startsWith('image/')) {
+                        await this.stageChatImageBlob(f, f.name);
+                    } else {
+                        await this.handleChatFileUpload({ target: { files: [f], value: '' } });
+                    }
+                },
+
+                handleChatKeydown(e) {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        this.sendMessage();
+                    }
+                },
+
+                canDeleteChatMessage(p) {
+                    if (!p) return false;
+                    return this.userRole === 'admin' || String(p.pengirimId) === String(this.getMyId());
                 },
 
                 getActiveChatMessages() {
@@ -2965,8 +3200,8 @@
                         .filter(msg => (String(msg.pengirimId) === myId && String(msg.penerimaId) === otherId) || (String(msg.pengirimId) === otherId && String(msg.penerimaId) === myId))
                         .sort((a, b) => (Date.parse(a.waktu) || 0) - (Date.parse(b.waktu) || 0));
                 },
-                openChat(user) { this.activeChatUser = user; this.markChatReadBackground(user.id); this.scrollToBottom(); },
-                closeChat() { this.activeChatUser = null; },
+                openChat(user) { this.activeChatUser = user; this.clearChatPendingImage(); this.markChatReadBackground(user.id); this.scrollToBottom(); },
+                closeChat() { this.clearChatPendingImage(); this.activeChatUser = null; },
                 async markChatReadBackground(senderId) {
                     let myId = String(this.getMyId());
                     let sId = String(senderId);
@@ -2982,21 +3217,52 @@
                     }
                 },
                 async sendMessage() {
-                    if (!this.chatMessage.trim() || !this.activeChatUser) return;
+                    if (!this.activeChatUser || this.chatUpload.isUploading) return;
                     const text = this.chatMessage.trim();
-                    this.chatMessage = '';
-                    try {
-                        const res = await apiClient.dbPost('chat_send', {
-                            penerimaId: this.activeChatUser.id,
-                            pesan: text
-                        });
-                        if (res && res.message) {
-                            this.data.pesan.push(res.message);
-                            this.scrollToBottom();
+                    const pastedBlob = _rawUploadStore.chatPasted;
+                    if (!text && !pastedBlob) return;
+
+                    // 1. Jika ada screenshot/gambar yang di-paste, unggah & kirim terlebih dahulu
+                    if (pastedBlob) {
+                        const imgName = this.chatPendingImage.fileName || `screenshot_${Date.now()}.png`;
+                        const imgMime = this.chatPendingImage.mimeType || 'image/png';
+                        this.chatUpload.isUploading = true;
+                        try {
+                            const res = await this.uploadFileUniversal(pastedBlob, null, imgName, imgMime, 'Chat_LMS');
+                            if (res && res.success) {
+                                // Simpan preview lokal di memori agar screenshot langsung tampil tajam di bubble chat
+                                try { _chatImagePreviewCache[res.url] = URL.createObjectURL(pastedBlob); } catch {}
+                                await this.sendChatFile(res.url, res.fileName || imgName, imgMime);
+                                this.clearChatPendingImage();
+                            }
+                        } catch (err) {
+                            this.handleApiError(err, 'Gagal Mengirim Gambar');
+                            this.chatUpload.isUploading = false;
+                            return;
+                        } finally {
+                            this.chatUpload.isUploading = false;
                         }
-                    } catch (err) {
-                        this.chatMessage = text;
-                        this.handleApiError(err, 'Gagal Kirim');
+                    }
+
+                    // 2. Jika ada pesan teks (atau caption menyertai screenshot), kirim pesan teks
+                    if (text) {
+                        this.chatMessage = '';
+                        try {
+                            const res = await apiClient.dbPost('chat_send', {
+                                penerimaId: this.activeChatUser.id,
+                                pesan: text
+                            });
+                            if (res && res.message) {
+                                if (!this.data.pesan.some(p => p.id === res.message.id)) {
+                                    this.data.pesan.push(res.message);
+                                }
+                                this.syncLocalPesanCache();
+                                this.scrollToBottom();
+                            }
+                        } catch (err) {
+                            this.chatMessage = text;
+                            this.handleApiError(err, 'Gagal Kirim');
+                        }
                     }
                 },
                 scrollToBottom() { setTimeout(() => { let box = document.getElementById('chatContainer'); if (box) box.scrollTop = box.scrollHeight; }, 100); },
@@ -3025,7 +3291,12 @@
                     this.chatUpload.isUploading = true;
                     try {
                         const res = await this.uploadFileUniversal(rawBlob, null, this.chatUpload.fileName, this.chatUpload.mimeType, 'Chat_LMS');
-                        if (res && res.success) await this.sendChatFile(res.url, res.fileName || this.chatUpload.fileName, this.chatUpload.mimeType);
+                        if (res && res.success) {
+                            if (String(this.chatUpload.mimeType || '').startsWith('image/')) {
+                                try { _chatImagePreviewCache[res.url] = URL.createObjectURL(rawBlob); } catch {}
+                            }
+                            await this.sendChatFile(res.url, res.fileName || this.chatUpload.fileName, this.chatUpload.mimeType);
+                        }
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Upload');
                     } finally {
@@ -3040,31 +3311,43 @@
                         pesan: msgText
                     });
                     if (res && res.message) {
-                        this.data.pesan.push(res.message);
+                        if (!this.data.pesan.some(p => p.id === res.message.id)) {
+                            this.data.pesan.push(res.message);
+                        }
+                        this.syncLocalPesanCache();
                         this.scrollToBottom();
                     }
                 },
                 parseChatMessage(pesan) { if (pesan && typeof pesan === 'string' && pesan.startsWith('FILE::')) { let parts = pesan.split('::'); return { isFile: true, url: parts[1], name: parts[2], mime: parts[3] || '' }; } return { isFile: false, text: pesan }; },
+                requestClearChatHistory() {
+                    if (!this.activeChatUser || this.isClearingChat) return;
+                    this.showClearChatModal = true;
+                },
                 async clearChatHistoryUI() {
-                    if (!this.activeChatUser) return;
+                    if (!this.activeChatUser || this.isClearingChat) return;
+                    this.showClearChatModal = false;
+                    this.isClearingChat = true;
                     this.isLoading = true;
                     const myId = String(this.getMyId());
                     const otherId = String(this.activeChatUser.id);
                     try {
                         const res = await apiClient.dbPost('chat_clear', { otherId });
-                        if (!res.deleted) {
-                            this.showInfoList('Info', ['Tidak ada riwayat percakapan untuk dihapus.']);
-                            return;
-                        }
+                        // Pastikan seluruh pesan antara kedua akun langsung dibersihkan dari memori & cache lokal
                         this.data.pesan = (this.data.pesan || []).filter(p => {
-                            const pPengirim = String(p.pengirimId);
-                            const pPenerima = String(p.penerimaId);
+                            const pPengirim = String(p.pengirimId || '');
+                            const pPenerima = String(p.penerimaId || '');
                             return !((pPengirim === myId && pPenerima === otherId) || (pPengirim === otherId && pPenerima === myId));
                         });
-                        this.showInfoList('Sukses', ['Riwayat percakapan beserta file lampirannya berhasil dihapus.']);
+                        this.syncLocalPesanCache();
+                        if (!res.deleted) {
+                            this.showChatToast('Riwayat percakapan sudah kosong');
+                        } else {
+                            this.showChatToast(`${res.deleted} riwayat pesan & lampiran dihapus permanen`);
+                        }
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Hapus Riwayat');
                     } finally {
+                        this.isClearingChat = false;
                         this.isLoading = false;
                     }
                 },
@@ -3099,7 +3382,21 @@
                 <p class="text-[12px] sm:text-[13px] text-[#10b981] font-bold tracking-wide">Transformasi Digital untuk Masa Depan</p>
             </div>
             
-            <h2 class="text-base font-bold text-slate-800 mb-5">Masuk Portal LMS</h2>
+            <h2 class="text-base font-bold text-slate-800 mb-4">Masuk Portal LMS</h2>
+            <div x-show="data.settings.maintenanceMode" class="mb-5 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-left space-y-1.5" style="display: none;">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center text-amber-800 font-black text-[11px] uppercase tracking-wider">
+                        <i class="ph-fill ph-wrench text-base mr-1.5 shrink-0"></i>
+                        <span>Sedang Dalam Pemeliharaan</span>
+                    </div>
+                    <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[9px] font-black uppercase shrink-0">Khusus Admin</span>
+                </div>
+                <p class="text-[11px] text-amber-700 leading-relaxed font-medium" x-text="data.settings.maintenanceMessage"></p>
+                <p x-show="data.settings.maintenanceEstimate" class="text-[10px] font-bold text-amber-800 flex items-center pt-0.5">
+                    <i class="ph-bold ph-clock mr-1"></i>
+                    <span>Estimasi selesai: <span x-text="data.settings.maintenanceEstimate"></span></span>
+                </p>
+            </div>
             <div x-show="apiWarning" class="mb-5 bg-amber-50 border border-amber-200 text-amber-800 p-3 rounded-lg text-[12px] flex items-start font-medium" style="display: none;">
                 <i class="ph-fill ph-warning-circle text-lg mr-2 shrink-0 mt-0.5"></i><span x-text="apiWarning"></span>
             </div>
@@ -3121,7 +3418,7 @@
                     <div x-show="loginLoading" class="animate-spin rounded-full h-5 w-5 border-b-2 border-white" style="display: none;"></div>
                 </button>
             </form>
-            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.5 • Dark Mode &amp; Universal Upload</p>
+            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.6 • Dark Mode, Maintenance &amp; Smart Chat</p>
         </div>
     </div>
 
@@ -3192,6 +3489,14 @@
 
         <!-- Main Content Area -->
         <div class="flex-1 min-w-0 flex flex-col h-app-screen overflow-hidden">
+            <!-- Strip Indikator Maintenance khusus Admin -->
+            <div x-show="userRole === 'admin' && data.settings.maintenanceMode" class="bg-amber-500 text-slate-950 px-3.5 md:px-6 py-2 flex items-center justify-between gap-2 text-[11px] font-black shrink-0 shadow-sm" style="display: none;">
+                <div class="flex items-center min-w-0 gap-2">
+                    <i class="ph-fill ph-warning-circle text-base shrink-0"></i>
+                    <span class="truncate">MODE MAINTENANCE AKTIF — Hanya Administrator yang dapat login saat ini.</span>
+                </div>
+                <button type="button" @click="setActiveTab('admin_settings')" class="shrink-0 px-3 py-1 bg-slate-950 text-white rounded-lg text-[10px] font-black uppercase tracking-wider hover:bg-slate-800">Atur</button>
+            </div>
             <!-- Header Desktop & Mobile -->
             <header class="flex bg-white h-14 md:h-16 items-center justify-between px-3.5 md:px-6 lg:px-8 shadow-sm border-b border-slate-100 shrink-0 gap-2">
                 <div class="flex items-center space-x-2.5 min-w-0">
@@ -4065,6 +4370,44 @@
                                     </div>
                                 </div>
 
+                                <!-- Mode Pemeliharaan Sistem (Maintenance Mode) -->
+                                <div class="p-5 rounded-2xl border transition-colors" :class="data.settings.maintenanceMode ? 'bg-amber-50 border-amber-200' : 'bg-slate-50 border-slate-200'">
+                                    <div class="flex items-start justify-between gap-3 mb-3 flex-wrap">
+                                        <div class="flex items-start gap-3 min-w-0 flex-1">
+                                            <div class="w-10 h-10 rounded-xl flex items-center justify-center shrink-0" :class="data.settings.maintenanceMode ? 'bg-amber-100 text-amber-700' : 'bg-blue-50 text-[#1e3a8a]'">
+                                                <i class="ph-fill text-xl" :class="data.settings.maintenanceMode ? 'ph-wrench' : 'ph-shield-check'"></i>
+                                            </div>
+                                            <div class="min-w-0">
+                                                <div class="flex items-center gap-2 flex-wrap">
+                                                    <h4 class="text-[11px] font-black text-slate-800 uppercase tracking-widest">Mode Pemeliharaan (Maintenance)</h4>
+                                                    <span class="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider" :class="data.settings.maintenanceMode ? 'bg-red-500 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'" x-text="data.settings.maintenanceMode ? 'MAINTENANCE AKTIF' : 'ONLINE / NORMAL'"></span>
+                                                </div>
+                                                <p class="text-[10px] text-slate-500 font-medium mt-1 leading-relaxed">Jika diaktifkan, <b>hanya akun Admin</b> yang dapat masuk ke aplikasi. Akun Guru dan Siswa akan menerima notifikasi pemeliharaan resmi.</p>
+                                            </div>
+                                        </div>
+                                        <div class="flex items-center gap-3 shrink-0 mt-1">
+                                            <label class="inline-flex items-center cursor-pointer select-none">
+                                                <input type="checkbox" x-model="data.settings.maintenanceMode" class="sr-only">
+                                                <span class="relative inline-flex items-center w-12 h-6 rounded-full transition-colors" :class="data.settings.maintenanceMode ? 'bg-red-500' : 'bg-slate-300'">
+                                                    <span class="inline-block w-5 h-5 rounded-full shadow transform transition-transform" style="background-color:#ffffff;" :class="data.settings.maintenanceMode ? 'translate-x-6' : 'translate-x-0.5'"></span>
+                                                </span>
+                                                <span class="ml-2 text-[10px] font-black uppercase" :class="data.settings.maintenanceMode ? 'text-red-600' : 'text-slate-500'" x-text="data.settings.maintenanceMode ? 'Aktif' : 'Nonaktif'"></span>
+                                            </label>
+                                            <button type="button" @click="saveSettings()" class="px-3 py-1.5 bg-[#1e3a8a] hover:bg-[#1e40af] text-white rounded-lg text-[10px] font-black uppercase tracking-wider shadow-sm">Terapkan</button>
+                                        </div>
+                                    </div>
+                                    <div class="space-y-3 pt-2 border-t border-slate-200/70">
+                                        <div>
+                                            <label class="block text-[9px] font-black text-slate-500 mb-1 uppercase">Pesan Notifikasi Pemeliharaan (Untuk Guru &amp; Siswa)</label>
+                                            <textarea x-model="data.settings.maintenanceMessage" rows="3" placeholder="Tulis pemberitahuan pemeliharaan yang sopan dan profesional..." class="w-full px-4 py-2.5 text-xs border border-slate-200 rounded-xl outline-none bg-white font-medium resize-none custom-scrollbar"></textarea>
+                                        </div>
+                                        <div>
+                                            <label class="block text-[9px] font-black text-slate-500 mb-1 uppercase">Estimasi Waktu Selesai (Opsional)</label>
+                                            <input type="text" x-model="data.settings.maintenanceEstimate" placeholder="Contoh: Hari ini pukul 14.00 WIB" class="w-full px-4 py-2.5 text-xs border border-slate-200 rounded-xl outline-none bg-white font-bold">
+                                        </div>
+                                    </div>
+                                </div>
+
                                 <!-- Konfigurasi Penyimpanan File Besar (Cloudinary) -->
                                 <div class="p-5 bg-emerald-50/70 rounded-2xl border border-emerald-200">
                                     <h4 class="text-[11px] font-black text-emerald-800 uppercase tracking-widest mb-1">Penyimpanan File Besar (Cloudinary - Opsional)</h4>
@@ -4083,29 +4426,63 @@
 
                     <!-- Chat Realtime SSE -->
                     <template x-if="activeTab === 'chat'">
-                    <div class="h-full flex flex-col md:flex-row gap-3 md:gap-5">
-                        <div :class="activeChatUser ? 'hidden md:flex' : 'flex'" class="w-full md:w-1/3 lg:w-1/4 bg-white rounded-2xl md:rounded-3xl shadow-sm border border-slate-200 flex-col overflow-hidden h-chat-panel shrink-0">
-                            <div class="p-5 border-b border-slate-100 bg-slate-50/50">
-                                <div class="flex items-center justify-between mb-3"><h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Pesan Realtime</h3><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span></div>
-                                <div class="relative"><i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400"></i><input type="text" x-model.debounce.150ms="chatSearch" placeholder="Cari pengguna..." class="w-full pl-9 pr-4 py-2.5 text-xs border border-slate-200 rounded-xl outline-none bg-white"></div>
+                    <div class="h-full flex flex-col md:flex-row gap-3 md:gap-5 relative">
+                        <!-- Toast Ringan Feedback Chat -->
+                        <div x-show="chatToast" x-transition class="fixed bottom-20 md:bottom-6 right-4 md:right-8 z-[130] bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-xl text-xs font-bold flex items-center gap-2 border border-slate-700" style="display:none">
+                            <i class="ph-fill ph-check-circle text-emerald-400 text-base shrink-0"></i>
+                            <span x-text="chatToast"></span>
+                        </div>
+
+                        <div :class="activeChatUser ? 'hidden md:flex' : 'flex'" class="w-full md:w-72 lg:w-80 bg-white rounded-2xl md:rounded-3xl shadow-sm border border-slate-200 flex-col overflow-hidden h-chat-panel shrink-0">
+                            <div class="p-4 border-b border-slate-100 bg-slate-50/50 space-y-2.5">
+                                <div class="flex items-center justify-between">
+                                    <h3 class="text-[12px] font-black text-slate-800 uppercase tracking-widest">Pesan Realtime</h3>
+                                    <div class="flex items-center gap-1.5">
+                                        <span x-show="chatSearch.trim() || chatRoleFilter !== 'Semua'" class="text-[9px] font-black text-[#1e3a8a] bg-blue-50 px-2 py-0.5 rounded-full" x-text="getChatUsers().length + ' ditemukan'"></span>
+                                        <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" title="Realtime aktif"></span>
+                                    </div>
+                                </div>
+                                <div class="relative">
+                                    <i class="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"></i>
+                                    <input type="text" x-model="chatSearch" @keydown.escape="chatSearch = ''" placeholder="Cari nama, kelas, atau peran..." autocomplete="off" class="w-full pl-9 pr-9 py-2.5 text-xs border border-slate-200 rounded-xl outline-none bg-white focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/15 transition-all">
+                                    <button type="button" x-show="chatSearch" @click="chatSearch = ''" title="Bersihkan pencarian" class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-red-500 rounded-full">
+                                        <i class="ph-bold ph-x text-xs"></i>
+                                    </button>
+                                </div>
+                                <div class="grid grid-cols-3 gap-1">
+                                    <template x-for="rf in ['Semua', 'Guru', 'Siswa']" :key="rf">
+                                        <button type="button" @click="chatRoleFilter = rf" :class="chatRoleFilter === rf ? 'bg-[#1e3a8a] text-white shadow-sm' : 'bg-white text-slate-500 border border-slate-200 hover:bg-slate-100'" class="py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wide transition-colors" x-text="rf"></button>
+                                    </template>
+                                </div>
                             </div>
                             <div class="flex-1 overflow-y-auto custom-scrollbar divide-y divide-slate-50">
                                 <template x-for="u in getChatUsers()" :key="u.id">
-                                    <div @click="openChat(u)" class="p-4 flex items-center cursor-pointer hover:bg-blue-50/50" :class="activeChatUser?.id === u.id ? 'bg-blue-50/80 border-l-4 border-[#1e3a8a]' : 'border-l-4 border-transparent'">
-                                        <div class="relative"><div class="w-10 h-10 rounded-full bg-slate-100 text-slate-500 border border-slate-200 flex items-center justify-center font-black text-sm uppercase shrink-0" x-text="(u.nama||'U').charAt(0)"></div><span x-show="u.unread > 0" class="absolute -top-1 -right-1 bg-red-500 text-white text-[9px] font-black w-4 h-4 flex items-center justify-center rounded-full shadow-sm" x-text="u.unread"></span></div>
-                                        <div class="ml-3 flex-1 overflow-hidden">
-                                            <div class="flex justify-between items-center mb-0.5"><h4 class="text-xs font-bold text-slate-800 truncate" x-text="u.nama"></h4><span class="text-[9px] font-bold text-slate-400" x-text="u.lastMsg ? new Date(u.lastMsg.waktu).toLocaleTimeString('id-ID', {hour: '2-digit', minute:'2-digit'}) : ''"></span></div>
+                                    <div @click="openChat(u)" class="p-3.5 flex items-center cursor-pointer hover:bg-blue-50/50 transition-colors" :class="activeChatUser?.id === u.id ? 'bg-blue-50/80 border-l-4 border-[#1e3a8a]' : 'border-l-4 border-transparent'">
+                                        <div class="relative"><div class="w-10 h-10 rounded-full bg-slate-100 text-slate-500 border border-slate-200 flex items-center justify-center font-black text-sm uppercase shrink-0" x-text="(u.nama||'U').charAt(0)"></div><span x-show="u.unread > 0" class="absolute -top-1 -right-1 bg-red-500 text-white text-[9px] font-black min-w-[16px] h-4 px-1 flex items-center justify-center rounded-full shadow-sm" x-text="u.unread"></span></div>
+                                        <div class="ml-3 flex-1 min-w-0 overflow-hidden">
+                                            <div class="flex justify-between items-center gap-1 mb-0.5">
+                                                <h4 class="text-xs font-bold text-slate-800 truncate" x-text="u.nama"></h4>
+                                                <span class="text-[9px] font-bold text-slate-400 shrink-0" x-text="u.lastMsg ? new Date(u.lastMsg.waktu).toLocaleTimeString('id-ID', {hour: '2-digit', minute:'2-digit'}) : ''"></span>
+                                            </div>
+                                            <div class="flex items-center gap-1.5 mb-0.5">
+                                                <span class="text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0" x-text="(u.role || 'User') + (u.info ? ' • ' + u.info : '')"></span>
+                                            </div>
                                             <p class="text-[10px] text-slate-500 truncate font-medium" :class="u.unread > 0 ? 'text-[#1e3a8a] font-bold' : ''" x-text="u.lastMsg ? (parseChatMessage(u.lastMsg.pesan).isFile ? '📎 Mengirim lampiran' : u.lastMsg.pesan) : 'Belum ada percakapan'"></p>
                                         </div>
                                     </div>
                                 </template>
-                                <div x-show="!chatSearch && ((data.adminUsers || []).length - 1) > chatContactLimit" class="p-3 text-center">
+                                <div x-show="getChatUsers().length === 0" class="p-8 text-center">
+                                    <i class="ph-bold ph-magnifying-glass text-3xl text-slate-300 mb-2 block"></i>
+                                    <p class="text-xs font-bold text-slate-500 mb-2">Pengguna tidak ditemukan</p>
+                                    <button type="button" x-show="chatSearch || chatRoleFilter !== 'Semua'" @click="chatSearch = ''; chatRoleFilter = 'Semua'" class="text-[10px] font-black text-[#1e3a8a] bg-blue-50 px-3 py-1.5 rounded-lg uppercase">Reset Pencarian</button>
+                                </div>
+                                <div x-show="!chatSearch && chatRoleFilter === 'Semua' && ((data.adminUsers || []).length - 1) > chatContactLimit" class="p-3 text-center">
                                     <button type="button" @click="chatContactLimit += 60" class="text-[10px] font-black text-[#1e3a8a] uppercase tracking-wider px-3 py-1.5 bg-blue-50 rounded-lg hover:bg-blue-100">Tampilkan Lebih Banyak</button>
                                 </div>
                             </div>
                         </div>
 
-                        <div :class="activeChatUser ? 'flex' : 'hidden md:flex'" class="flex-1 bg-white rounded-2xl md:rounded-3xl shadow-sm border border-slate-200 flex-col overflow-hidden h-chat-active">
+                        <div :class="activeChatUser ? 'flex' : 'hidden md:flex'" @dragover.prevent @drop.prevent="handleChatDrop($event)" class="flex-1 min-w-0 bg-white rounded-2xl md:rounded-3xl shadow-sm border border-slate-200 flex-col overflow-hidden h-chat-active">
                             <template x-if="!activeChatUser">
                                 <div class="flex-1 flex flex-col items-center justify-center text-center p-8 bg-slate-50/30">
                                     <div class="w-20 h-20 bg-blue-50 text-[#1e3a8a] rounded-full flex items-center justify-center mb-4"><i class="ph-fill ph-chats-teardrop text-4xl"></i></div>
@@ -4115,54 +4492,90 @@
                             </template>
                             <template x-if="activeChatUser">
                                 <div class="flex flex-col h-full">
-                                    <div class="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50 shrink-0">
-                                        <div class="flex items-center">
-                                            <button type="button" @click="closeChat()" class="mr-3 p-2 bg-white hover:bg-slate-100 text-slate-500 hover:text-[#1e3a8a] border border-slate-200 rounded-xl flex items-center transition-colors" title="Kembali ke daftar kontak">
+                                    <div class="p-3 sm:p-4 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/50 shrink-0">
+                                        <div class="flex items-center min-w-0">
+                                            <button type="button" @click="closeChat()" class="mr-2.5 sm:mr-3 p-2 bg-white hover:bg-slate-100 text-slate-500 hover:text-[#1e3a8a] border border-slate-200 rounded-xl flex items-center transition-colors shrink-0" title="Kembali ke daftar kontak">
                                                 <i class="ph-bold ph-arrow-left text-base"></i>
                                             </button>
-                                            <div class="w-10 h-10 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center font-black text-sm uppercase shrink-0" x-text="activeChatUser.nama.charAt(0)"></div>
-                                            <div class="ml-3"><h3 class="text-xs font-black text-slate-800 uppercase tracking-wide" x-text="activeChatUser.nama"></h3><p class="text-[10px] font-bold text-[#10b981] uppercase tracking-widest" x-text="activeChatUser.role + ' - ' + activeChatUser.info"></p></div>
+                                            <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center font-black text-sm uppercase shrink-0" x-text="activeChatUser.nama.charAt(0)"></div>
+                                            <div class="ml-2.5 sm:ml-3 min-w-0">
+                                                <h3 class="text-xs font-black text-slate-800 uppercase tracking-wide truncate" x-text="activeChatUser.nama"></h3>
+                                                <p class="text-[10px] font-bold text-[#10b981] uppercase tracking-widest truncate" x-text="activeChatUser.role + (activeChatUser.info ? ' - ' + activeChatUser.info : '')"></p>
+                                            </div>
                                         </div>
-                                        <button type="button" @click="clearChatHistoryUI()" class="p-2 text-slate-400 hover:bg-red-50 hover:text-red-500 rounded-xl flex items-center text-[10px] font-black uppercase transition-colors"><i class="ph-bold ph-trash mr-1.5 text-base"></i> Clear History</button>
+                                        <button type="button" @click="requestClearChatHistory()" :disabled="isClearingChat" class="shrink-0 px-3 py-2 bg-red-50 hover:bg-red-600 text-red-600 hover:text-white border border-red-200 rounded-xl flex items-center text-[10px] font-black uppercase tracking-wide transition-all shadow-sm active:scale-95 disabled:opacity-50" title="Hapus permanen semua riwayat percakapan ini">
+                                            <i class="ph-bold ph-trash sm:mr-1.5 text-sm"></i>
+                                            <span class="hidden sm:inline">Clear History</span>
+                                            <span x-show="getActiveChatMessages().length > 0" class="ml-1.5 px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[9px] font-black leading-none" x-text="getActiveChatMessages().length"></span>
+                                        </button>
                                     </div>
 
-                                    <div id="chatContainer" class="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-50/30 custom-scrollbar">
+                                    <div id="chatContainer" class="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5 bg-slate-50/30 custom-scrollbar">
+                                        <div x-show="getActiveChatMessages().length === 0" class="h-full flex flex-col items-center justify-center text-center py-10 opacity-75">
+                                            <i class="ph-fill ph-chat-teardrop-text text-4xl text-slate-300 mb-2"></i>
+                                            <p class="text-xs font-bold text-slate-400">Belum ada riwayat percakapan.</p>
+                                            <p class="text-[10px] text-slate-400 mt-1">Ketik pesan atau tempel (Ctrl+V) screenshot langsung di kotak bawah.</p>
+                                        </div>
                                         <template x-for="p in getActiveChatMessages()" :key="p.id">
                                             <div class="flex w-full group" :class="String(p.pengirimId) === String(getMyId()) ? 'justify-end' : 'justify-start'">
-                                                <div class="max-w-[75%] relative flex flex-col" :class="String(p.pengirimId) === String(getMyId()) ? 'items-end' : 'items-start'">
-                                                    <div class="absolute top-1/2 -translate-y-1/2 flex space-x-1 opacity-100 md:opacity-0 group-hover:opacity-100 transition-opacity z-10" :class="String(p.pengirimId) === String(getMyId()) ? '-left-8' : '-right-8'">
-                                                        <button @click="confirmDelete('Pesan', p.id, parseChatMessage(p.pesan).isFile ? 'File: ' + parseChatMessage(p.pesan).name : p.pesan)" class="p-1.5 bg-white text-red-500 hover:bg-red-50 rounded-full shadow-sm border border-slate-100"><i class="ph-bold ph-trash text-xs"></i></button>
-                                                    </div>
-                                                    <div class="px-4 py-2.5 rounded-2xl text-xs font-medium leading-relaxed break-words shadow-sm min-w-[60px]" :class="String(p.pengirimId) === String(getMyId()) ? 'bg-[#1e3a8a] text-white rounded-tr-sm' : 'bg-white text-slate-700 border border-slate-200 rounded-tl-sm'">
+                                                <div class="max-w-[82%] sm:max-w-[75%] relative flex flex-col" :class="String(p.pengirimId) === String(getMyId()) ? 'items-end' : 'items-start'">
+                                                    <div class="px-4 py-2.5 rounded-2xl text-xs font-medium leading-relaxed break-words shadow-sm min-w-[64px] whitespace-pre-wrap" :class="String(p.pengirimId) === String(getMyId()) ? 'bg-[#1e3a8a] text-white rounded-tr-sm' : 'bg-white text-slate-700 border border-slate-200 rounded-tl-sm'">
                                                         <template x-if="!parseChatMessage(p.pesan).isFile"><span x-text="p.pesan"></span></template>
                                                         <template x-if="parseChatMessage(p.pesan).isFile">
                                                             <div class="flex flex-col space-y-2">
-                                                                <template x-if="parseChatMessage(p.pesan).mime.startsWith('image/') && parseChatMessage(p.pesan).url.startsWith('http')">
-                                                                    <a :href="parseChatMessage(p.pesan).url" target="_blank" class="block max-w-full md:max-w-xs overflow-hidden rounded-lg border border-white/20"><img :src="parseChatMessage(p.pesan).url" loading="lazy" decoding="async" class="w-full h-auto object-cover bg-white" alt="Image"></a>
+                                                                <template x-if="parseChatMessage(p.pesan).mime.startsWith('image/') && getChatInlineImageSrc(parseChatMessage(p.pesan).url)">
+                                                                    <button type="button" @click="openFileLink(parseChatMessage(p.pesan).url, parseChatMessage(p.pesan).name)" class="block max-w-full md:max-w-xs overflow-hidden rounded-lg border border-white/20 text-left">
+                                                                        <img :src="getChatInlineImageSrc(parseChatMessage(p.pesan).url)" loading="lazy" decoding="async" class="w-full max-h-64 object-contain bg-white" alt="Gambar">
+                                                                    </button>
                                                                 </template>
                                                                 <button type="button" @click="openFileLink(parseChatMessage(p.pesan).url, parseChatMessage(p.pesan).name)" class="flex items-center space-x-2 hover:opacity-80 transition-opacity rounded-lg p-2 text-left" :class="String(p.pengirimId) === String(getMyId()) ? 'bg-black/10' : 'bg-slate-100'" :title="parseChatMessage(p.pesan).name">
                                                                     <div class="w-8 h-8 rounded-full flex items-center justify-center shrink-0" :class="String(p.pengirimId) === String(getMyId()) ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'"><i class="ph-bold text-lg" :class="parseChatMessage(p.pesan).mime.startsWith('image/') ? 'ph-image' : 'ph-file'"></i></div>
-                                                                    <div class="overflow-hidden"><p class="truncate font-bold text-[10px]" x-text="parseChatMessage(p.pesan).name"></p><p class="text-[8px] uppercase tracking-wider opacity-75" x-text="parseChatMessage(p.pesan).mime.startsWith('image/') ? 'Buka Gambar' : 'Unduh Dokumen'"></p></div>
+                                                                    <div class="overflow-hidden"><p class="truncate font-bold text-[10px]" x-text="parseChatMessage(p.pesan).name"></p><p class="text-[8px] uppercase tracking-wider opacity-75" x-text="parseChatMessage(p.pesan).mime.startsWith('image/') ? 'Lihat Gambar' : 'Unduh Dokumen'"></p></div>
                                                                 </button>
                                                             </div>
                                                         </template>
                                                     </div>
-                                                    <div class="flex items-center mt-1 space-x-1 px-1">
+                                                    <div class="flex items-center mt-1 gap-1.5 px-1">
                                                         <span class="text-[9px] font-bold text-slate-400" x-text="new Date(p.waktu).toLocaleTimeString('id-ID', {hour: '2-digit', minute:'2-digit'})"></span>
                                                         <template x-if="String(p.pengirimId) === String(getMyId())"><i class="text-[10px]" :class="p.isRead === 'true' ? 'ph-bold ph-checks text-blue-500' : 'ph-bold ph-check text-slate-400'"></i></template>
+                                                        <button type="button" x-show="canDeleteChatMessage(p)" @click="confirmDelete('Pesan', p.id, parseChatMessage(p.pesan).isFile ? 'File: ' + parseChatMessage(p.pesan).name : p.pesan)" title="Hapus pesan ini" class="inline-flex items-center gap-0.5 text-[9px] font-bold text-slate-400 hover:text-red-500 hover:bg-red-50 px-1.5 py-0.5 rounded-md transition-colors">
+                                                            <i class="ph-bold ph-trash text-[11px]"></i>
+                                                            <span>Hapus</span>
+                                                        </button>
                                                     </div>
                                                 </div>
                                             </div>
                                         </template>
                                     </div>
-                                    <div class="p-4 border-t border-slate-100 bg-white shrink-0 flex items-end space-x-3">
-                                        <div class="relative shrink-0">
-                                            <button type="button" :disabled="chatUpload.isUploading" class="w-11 h-11 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-[#1e3a8a] rounded-xl flex items-center justify-center border border-slate-200 relative overflow-hidden">
-                                                <i x-show="!chatUpload.isUploading" class="ph-bold ph-paperclip text-lg"></i><div x-show="chatUpload.isUploading" class="animate-spin rounded-full h-4 w-4 border-b-2 border-[#1e3a8a]"></div><input type="file" @change="handleChatFileUpload($event)" :disabled="chatUpload.isUploading" class="absolute inset-0 opacity-0 cursor-pointer" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.zip">
-                                            </button>
+
+                                    <!-- Pratinjau Screenshot / Gambar yang di-Paste (Ctrl+V) -->
+                                    <div x-show="chatPendingImage.previewUrl" class="px-4 py-2.5 bg-blue-50/70 border-t border-blue-200 flex items-center justify-between gap-3 shrink-0" style="display:none">
+                                        <div class="flex items-center gap-3 min-w-0">
+                                            <img :src="chatPendingImage.previewUrl" alt="Preview Screenshot" class="w-14 h-14 rounded-xl object-cover border border-blue-200 bg-white shrink-0 shadow-sm">
+                                            <div class="min-w-0">
+                                                <p class="text-[11px] font-black text-slate-800 truncate" x-text="chatPendingImage.fileName"></p>
+                                                <p class="text-[10px] font-bold text-[#1e3a8a]" x-text="'Siap kirim • ' + chatPendingImage.sizeText"></p>
+                                                <p x-show="chatPendingImage.compressedInfo" class="text-[9px] font-bold text-emerald-700 truncate" x-text="chatPendingImage.compressedInfo"></p>
+                                            </div>
                                         </div>
-                                        <textarea x-model="chatMessage" @keydown.enter.prevent="sendMessage()" rows="1" placeholder="Tulis pesan... (Enter untuk kirim)" class="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs outline-none focus:ring-2 focus:ring-[#1e3a8a]/20 resize-none custom-scrollbar max-h-24"></textarea>
-                                        <button @click="sendMessage()" :disabled="!chatMessage.trim()" class="bg-[#1e3a8a] hover:bg-[#1e40af] text-white w-11 h-11 rounded-xl flex items-center justify-center disabled:opacity-50 shrink-0 shadow-sm"><i class="ph-fill ph-paper-plane-right text-lg"></i></button>
+                                        <button type="button" @click="clearChatPendingImage()" :disabled="chatUpload.isUploading" class="p-2 bg-white hover:bg-red-50 text-slate-500 hover:text-red-500 border border-slate-200 rounded-xl shrink-0 transition-colors" title="Batalkan gambar">
+                                            <i class="ph-bold ph-x text-sm"></i>
+                                        </button>
+                                    </div>
+
+                                    <div class="p-3 sm:p-4 border-t border-slate-100 bg-white shrink-0 flex items-end space-x-2.5 sm:space-x-3">
+                                        <div class="relative shrink-0">
+                                            <label class="w-11 h-11 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-[#1e3a8a] rounded-xl flex items-center justify-center border border-slate-200 cursor-pointer transition-colors" title="Lampirkan file atau foto">
+                                                <i x-show="!chatUpload.isUploading" class="ph-bold ph-paperclip text-lg"></i>
+                                                <div x-show="chatUpload.isUploading" class="animate-spin rounded-full h-4 w-4 border-b-2 border-[#1e3a8a]"></div>
+                                                <input type="file" @change="handleChatFileUpload($event)" :disabled="chatUpload.isUploading" class="sr-only" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.zip">
+                                            </label>
+                                        </div>
+                                        <textarea x-model="chatMessage" @paste="handleChatPaste($event)" @keydown="handleChatKeydown($event)" rows="1" placeholder="Tulis pesan atau tempel (Ctrl+V) screenshot..." class="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs outline-none focus:ring-2 focus:ring-[#1e3a8a]/20 focus:border-[#1e3a8a] resize-none custom-scrollbar max-h-28"></textarea>
+                                        <button type="button" @click="sendMessage()" :disabled="chatUpload.isUploading || (!chatMessage.trim() && !chatPendingImage.previewUrl)" class="bg-[#1e3a8a] hover:bg-[#1e40af] text-white w-11 h-11 rounded-xl flex items-center justify-center disabled:opacity-50 shrink-0 shadow-sm transition-colors" title="Kirim pesan / gambar">
+                                            <i x-show="!chatUpload.isUploading" class="ph-fill ph-paper-plane-right text-lg"></i>
+                                            <div x-show="chatUpload.isUploading" class="animate-spin rounded-full h-4 w-4 border-b-2 border-white" style="display:none"></div>
+                                        </button>
                                     </div>
                                 </div>
                             </template>
@@ -4201,6 +4614,50 @@
             <div class="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-5 border-4 border-red-100"><i class="ph-bold ph-trash text-3xl"></i></div>
             <h3 class="text-sm font-black text-slate-800 mb-2 uppercase tracking-widest">Hapus Data?</h3><p class="text-[11px] text-slate-500 mb-3 font-medium">Anda yakin ingin menghapus data ini secara permanen?</p><p class="text-[11px] font-bold text-red-500 mb-8 truncate px-2 p-2 bg-red-50 rounded-lg" x-text="itemToDelete.title"></p>
             <div class="flex space-x-3"><button @click="showDeleteConfirmModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase tracking-wider hover:bg-slate-100">Batal</button><button @click="executeDelete()" class="flex-1 py-3 bg-[#e11d48] text-white rounded-xl text-[11px] font-black uppercase tracking-wider hover:bg-[#be123c]">Hapus</button></div>
+        </div>
+    </div>
+
+    <!-- Modal Konfirmasi Clear History Percakapan -->
+    <div x-show="showClearChatModal" class="fixed inset-0 z-[125] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-3" style="display: none;">
+        <div class="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-sm text-center border border-slate-100">
+            <div class="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-4 border-4 border-red-100"><i class="ph-bold ph-broom text-3xl"></i></div>
+            <h3 class="text-sm font-black text-slate-800 mb-2 uppercase tracking-widest">Hapus Semua Riwayat?</h3>
+            <p class="text-xs text-slate-500 mb-3 leading-relaxed">Seluruh riwayat pesan dan lampiran dengan <b class="text-slate-800" x-text="activeChatUser ? activeChatUser.nama : ''"></b> akan dihapus secara permanen dan tidak akan muncul lagi.</p>
+            <p x-show="getActiveChatMessages().length > 0" class="text-[11px] font-black text-red-500 mb-6 bg-red-50 py-2 px-3 rounded-xl" x-text="getActiveChatMessages().length + ' pesan akan dihapus permanen'"></p>
+            <p x-show="getActiveChatMessages().length === 0" class="text-[11px] font-bold text-slate-400 mb-6 bg-slate-50 py-2 px-3 rounded-xl">Pastikan riwayat percakapan bersih di server.</p>
+            <div class="flex space-x-3">
+                <button type="button" @click="showClearChatModal = false" class="flex-1 py-3 bg-slate-50 text-slate-600 rounded-xl text-[11px] font-black uppercase tracking-wider hover:bg-slate-100">Batal</button>
+                <button type="button" @click="clearChatHistoryUI()" class="flex-1 py-3 bg-[#e11d48] text-white rounded-xl text-[11px] font-black uppercase tracking-wider hover:bg-[#be123c]">Ya, Bersihkan</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Notifikasi Pemeliharaan Sistem Profesional (Khusus Non-Admin saat Maintenance Aktif) -->
+    <div x-show="showMaintenanceModal" x-cloak class="fixed inset-0 z-[150] flex items-center justify-center bg-slate-900/75 backdrop-blur-md p-4" style="display: none;">
+        <div class="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-100 max-h-[92dvh] flex flex-col">
+            <div class="bg-gradient-to-r from-[#1e3a8a] to-[#047857] lms-hero-grad px-6 py-6 text-center text-white relative">
+                <div class="w-16 h-16 bg-white/15 backdrop-blur-sm border border-white/25 rounded-2xl flex items-center justify-center mx-auto mb-3 shadow-lg">
+                    <i class="ph-fill ph-wrench text-3xl text-amber-300"></i>
+                </div>
+                <span class="inline-block px-3 py-1 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[9px] font-black uppercase tracking-[2px] mb-2">Pemeliharaan Sistem</span>
+                <h3 class="text-base sm:text-lg font-black tracking-tight" x-text="maintenanceNotice.institusi || data.settings.namaInstitusi"></h3>
+            </div>
+            <div class="p-6 sm:p-7 space-y-4 overflow-y-auto custom-scrollbar">
+                <div class="p-4 bg-slate-50 border border-slate-200 rounded-2xl">
+                    <p class="text-xs sm:text-[13px] text-slate-700 leading-relaxed font-medium text-center" x-text="maintenanceNotice.message"></p>
+                </div>
+                <div x-show="maintenanceNotice.estimate" class="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-center gap-2 text-amber-800 text-xs font-black">
+                    <i class="ph-fill ph-clock text-base shrink-0"></i>
+                    <span>Estimasi Selesai: <span x-text="maintenanceNotice.estimate"></span></span>
+                </div>
+                <div class="flex items-start gap-2.5 p-3 bg-blue-50 border border-blue-200 rounded-xl text-[11px] text-[#1e3a8a] font-semibold leading-relaxed">
+                    <i class="ph-fill ph-shield-check text-base shrink-0 mt-0.5"></i>
+                    <span>Selama masa pemeliharaan berlangsung, akses masuk ke portal LMS sementara hanya dibuka untuk <b>Administrator</b>.</span>
+                </div>
+                <button type="button" @click="showMaintenanceModal = false" class="w-full py-3.5 bg-[#1e3a8a] hover:bg-[#1e40af] text-white rounded-xl text-xs font-black uppercase tracking-wider shadow-md transition-colors">
+                    Mengerti &amp; Tutup
+                </button>
+            </div>
         </div>
     </div>
 
