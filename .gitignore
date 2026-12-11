@@ -1,0 +1,23 @@
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Vercel & Node local artifacts
+.vercel
+node_modules/
+
+# OS & editor temp files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.bak
+*.tmp
+~$*
+
+# Skrip push otomatis lokal (tidak ikut ter-upload ke GitHub/Vercel publik)
+auto-push.ps1
+PUSH-SEKARANG.bat
+AUTO-PUSH-OTOMATIS.bat
