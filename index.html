@@ -175,6 +175,29 @@
         html.dark option { background-color: #0f172a; color: #f1f5f9; }
         html.dark .border-\[\#1e3a8a\] { border-color: #3b82f6 !important; }
         html.dark .border-b-\[\#1e3a8a\] { border-bottom-color: #3b82f6 !important; }
+
+        /* Jaga warna asli logo PNG transparan tetap cerah di Mode Gelap & Sidebar */
+        .logo-maintain { filter: none !important; mix-blend-mode: normal !important; }
+        .logo-login-wrap { display: inline-flex; align-items: center; justify-content: center; transition: all 0.2s ease; }
+        html.dark .logo-login-wrap {
+            background-color: #ffffff !important;
+            padding: 10px 12px;
+            border-radius: 18px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.14);
+        }
+        .logo-sidebar-wrap {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background-color: #ffffff !important;
+            padding: 6px 8px;
+            border-radius: 14px;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+        }
+        html.dark .logo-preview-surface {
+            background-color: #ffffff !important;
+            border-color: #64748b !important;
+        }
     </style>
 
     <script>
@@ -3485,7 +3508,9 @@
             </button>
             <div class="flex flex-col items-center text-center mb-6 sm:mb-7 pt-3 sm:pt-2">
                 <template x-if="data.settings.showLogo && data.settings.logoUrl">
-                    <img :src="data.settings.logoUrl" alt="Logo Institusi" class="h-16 sm:h-24 w-auto logo-maintain mb-3 mx-auto drop-shadow-sm rounded-lg">
+                    <div class="logo-login-wrap mb-3 mx-auto">
+                        <img :src="data.settings.logoUrl" alt="Logo Institusi" class="h-16 sm:h-24 w-auto logo-maintain rounded-lg">
+                    </div>
                 </template>
                 <h1 class="text-[19px] sm:text-[23px] font-black text-[#1e3a8a] tracking-tight leading-snug break-words mb-1.5" x-text="data.settings.namaInstitusi"></h1>
                 <p class="text-[12px] sm:text-[13px] text-[#10b981] font-bold tracking-wide">Transformasi Digital untuk Masa Depan</p>
@@ -3541,7 +3566,9 @@
             <div class="flex flex-col items-center justify-center min-h-[64px] py-4 border-b border-slate-800 px-4 text-center relative">
                 <button @click="mobileMenuOpen = false" class="md:hidden absolute top-4 right-4 text-slate-400 hover:text-white"><i class="ph-bold ph-x text-lg"></i></button>
                 <template x-if="data.settings.showLogo && data.settings.logoUrl">
-                    <img :src="data.settings.logoUrl" alt="Logo Institusi" class="h-16 w-auto logo-maintain mb-3 drop-shadow-md rounded-lg">
+                    <div class="logo-sidebar-wrap mb-3">
+                        <img :src="data.settings.logoUrl" alt="Logo Institusi" class="h-14 w-auto logo-maintain rounded-md">
+                    </div>
                 </template>
                 <h1 class="text-[15px] font-black tracking-tight text-white leading-tight whitespace-nowrap">Sistem Akademik <span class="text-[#10b981]">Terpadu</span></h1>
                 <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1" x-text="(data.settings.tahunAjaran || '') + ' • ' + (data.settings.semester || '')"></p>
@@ -4435,8 +4462,8 @@
                                 <div class="p-5 bg-slate-50 rounded-2xl border border-slate-200">
                                     <h4 class="text-[11px] font-black text-slate-800 uppercase tracking-widest mb-4">Logo Institusi</h4>
                                     <div class="flex items-center space-x-6">
-                                        <div class="shrink-0 w-24 h-24 bg-white border-2 border-dashed border-slate-300 rounded-xl flex items-center justify-center overflow-hidden relative p-2 shadow-inner">
-                                            <template x-if="data.settings.logoUrl"><img :src="data.settings.logoUrl" class="w-full h-full object-contain rounded-lg"></template>
+                                        <div class="shrink-0 w-24 h-24 bg-white logo-preview-surface border-2 border-dashed border-slate-300 rounded-xl flex items-center justify-center overflow-hidden relative p-2 shadow-inner">
+                                            <template x-if="data.settings.logoUrl"><img :src="data.settings.logoUrl" class="w-full h-full object-contain logo-maintain rounded-lg"></template>
                                             <template x-if="!data.settings.logoUrl"><i class="ph-fill ph-image text-3xl text-slate-300"></i></template>
                                             <div class="absolute inset-0 bg-slate-900/50 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity cursor-pointer rounded-xl">
                                                 <i class="ph-bold ph-upload-simple text-white text-xl"></i><input type="file" accept="image/png, image/jpeg, image/jpg" @change="handleLogoUpload" class="absolute inset-0 opacity-0 cursor-pointer w-full h-full">
