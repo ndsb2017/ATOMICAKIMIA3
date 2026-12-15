@@ -176,28 +176,10 @@
         html.dark .border-\[\#1e3a8a\] { border-color: #3b82f6 !important; }
         html.dark .border-b-\[\#1e3a8a\] { border-bottom-color: #3b82f6 !important; }
 
-        /* Jaga warna asli logo PNG transparan tetap cerah di Mode Gelap & Sidebar */
+        /* Jaga warna & bentuk asli logo PNG transparan (tanpa kotak putih) di Mode Gelap & Sidebar */
         .logo-maintain { filter: none !important; mix-blend-mode: normal !important; }
-        .logo-login-wrap { display: inline-flex; align-items: center; justify-content: center; transition: all 0.2s ease; }
-        html.dark .logo-login-wrap {
-            background-color: #ffffff !important;
-            padding: 10px 12px;
-            border-radius: 18px;
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.14);
-        }
-        .logo-sidebar-wrap {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            background-color: #ffffff !important;
-            padding: 6px 8px;
-            border-radius: 14px;
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-        }
-        html.dark .logo-preview-surface {
-            background-color: #ffffff !important;
-            border-color: #64748b !important;
-        }
+        .logo-true-shadow { filter: drop-shadow(0 4px 10px rgba(15, 23, 42, 0.18)) !important; }
+        html.dark .logo-true-shadow { filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5)) !important; }
     </style>
 
     <script>
@@ -224,6 +206,97 @@
             prota: null
         };
         const _chatImagePreviewCache = {};
+        const _processedLogoCache = new Map();
+
+        // Isi HANYA area transparan di dalam bentuk tertutup logo dengan warna putih murni,
+        // sementara area luar tetap 100% transparan mengikuti bentuk asli logo (tanpa kotak putih).
+        function fillLogoInteriorWhite(srcUrl) {
+            return new Promise((resolve) => {
+                if (!srcUrl || typeof document === 'undefined') return resolve(srcUrl || '');
+                if (_processedLogoCache.has(srcUrl)) return resolve(_processedLogoCache.get(srcUrl));
+                const img = new Image();
+                if (!srcUrl.startsWith('data:')) img.crossOrigin = 'anonymous';
+                img.onload = () => {
+                    try {
+                        const w = img.naturalWidth || img.width;
+                        const h = img.naturalHeight || img.height;
+                        if (!w || !h || w > 1200 || h > 1200) return resolve(srcUrl);
+                        const canvas = document.createElement('canvas');
+                        canvas.width = w;
+                        canvas.height = h;
+                        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                        ctx.drawImage(img, 0, 0, w, h);
+                        const imgData = ctx.getImageData(0, 0, w, h);
+                        const d = imgData.data;
+                        const total = w * h;
+
+                        // BFS flood-fill dari 4 tepi luar untuk menandai area transparan di LUAR bentuk logo
+                        const outside = new Uint8Array(total);
+                        const queue = new Int32Array(total);
+                        let head = 0, tail = 0;
+                        const push = (x, y) => {
+                            const idx = y * w + x;
+                            if (outside[idx]) return;
+                            if (d[idx * 4 + 3] < 128) {
+                                outside[idx] = 1;
+                                queue[tail++] = idx;
+                            }
+                        };
+                        for (let x = 0; x < w; x++) { push(x, 0); push(x, h - 1); }
+                        for (let y = 0; y < h; y++) { push(0, y); push(w - 1, y); }
+                        while (head < tail) {
+                            const idx = queue[head++];
+                            const x = idx % w;
+                            const y = (idx - x) / w;
+                            if (x > 0) push(x - 1, y);
+                            if (x < w - 1) push(x + 1, y);
+                            if (y > 0) push(x, y - 1);
+                            if (y < h - 1) push(x, y + 1);
+                        }
+
+                        // Lindungi piksel anti-aliasing tepi luar agar tidak muncul halo putih di luar garis logo
+                        const outerEdge = new Uint8Array(total);
+                        for (let y = 0; y < h; y++) {
+                            for (let x = 0; x < w; x++) {
+                                const idx = y * w + x;
+                                if (outside[idx] || d[idx * 4 + 3] >= 250) continue;
+                                if ((x > 0 && outside[idx - 1]) ||
+                                    (x < w - 1 && outside[idx + 1]) ||
+                                    (y > 0 && outside[idx - w]) ||
+                                    (y < h - 1 && outside[idx + w])) {
+                                    outerEdge[idx] = 1;
+                                }
+                            }
+                        }
+
+                        // Komposisikan HANYA piksel transparan di DALAM logo di atas warna putih (#ffffff)
+                        let filledCount = 0;
+                        for (let idx = 0; idx < total; idx++) {
+                            if (outside[idx] || outerEdge[idx]) continue;
+                            const off = idx * 4;
+                            const alphaByte = d[off + 3];
+                            if (alphaByte < 255) {
+                                const a = alphaByte / 255;
+                                const inv = 1 - a;
+                                d[off] = Math.round(d[off] * a + 255 * inv);
+                                d[off + 1] = Math.round(d[off + 1] * a + 255 * inv);
+                                d[off + 2] = Math.round(d[off + 2] * a + 255 * inv);
+                                d[off + 3] = 255;
+                                filledCount++;
+                            }
+                        }
+
+                        const outUrl = filledCount > 0 ? (ctx.putImageData(imgData, 0, 0), canvas.toDataURL('image/png')) : srcUrl;
+                        _processedLogoCache.set(srcUrl, outUrl);
+                        resolve(outUrl);
+                    } catch {
+                        resolve(srcUrl);
+                    }
+                };
+                img.onerror = () => resolve(srcUrl);
+                img.src = srcUrl;
+            });
+        }
         const _idCollator = (typeof Intl !== 'undefined' && Intl.Collator) ? new Intl.Collator('id', { sensitivity: 'base' }) : null;
         const _timeFormatterId = (typeof Intl !== 'undefined' && Intl.DateTimeFormat)
             ? new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit' })
@@ -1187,6 +1260,21 @@
                 },
                 showMaintenanceModal: false,
                 maintenanceNotice: { message: DEFAULT_MAINTENANCE_MSG, estimate: '', institusi: 'Sistem Akademik Terpadu' },
+                processedLogoUrl: '',
+                refreshProcessedLogo(url) {
+                    const src = String(url || '');
+                    if (!src) { this.processedLogoUrl = ''; return; }
+                    if (_processedLogoCache.has(src)) {
+                        this.processedLogoUrl = _processedLogoCache.get(src);
+                        return;
+                    }
+                    this.processedLogoUrl = src;
+                    fillLogoInteriorWhite(src).then((out) => {
+                        if (String(this.data.settings.logoUrl || '') === src) {
+                            this.processedLogoUrl = out || src;
+                        }
+                    });
+                },
 
                 showUserModal: false, userForm: { id: '', username: '', password: '', nama: '', role: 'Siswa', info: '', status: 'Aktif', isEdit: false },
                 showKelasModal: false, kelasForm: { id: '', namaKelas: '', waliKelas: '', jumlahSiswa: 0, isEdit: false },
@@ -1266,6 +1354,7 @@
                         merged.daftarMapel = [...DEFAULT_MAPEL_LIST];
                     }
                     this.data.settings = merged;
+                    this.refreshProcessedLogo(merged.logoUrl);
                 },
 
                 openMaintenanceModal(settingsObj = null) {
@@ -2065,6 +2154,7 @@
                             if (compressedBase64.length > 80000) { this.showInfoList('Gagal Upload', ['Gambar terlalu besar walau dikompres.']); return; }
                             this.data.settings.logoUrl = compressedBase64;
                             this.data.settings.showLogo = true;
+                            this.refreshProcessedLogo(compressedBase64);
                         };
                         img.src = ev.target.result;
                     };
@@ -3508,9 +3598,7 @@
             </button>
             <div class="flex flex-col items-center text-center mb-6 sm:mb-7 pt-3 sm:pt-2">
                 <template x-if="data.settings.showLogo && data.settings.logoUrl">
-                    <div class="logo-login-wrap mb-3 mx-auto">
-                        <img :src="data.settings.logoUrl" alt="Logo Institusi" class="h-16 sm:h-24 w-auto logo-maintain rounded-lg">
-                    </div>
+                    <img :src="processedLogoUrl || data.settings.logoUrl" alt="Logo Institusi" class="h-16 sm:h-24 w-auto logo-maintain logo-true-shadow mb-3 mx-auto">
                 </template>
                 <h1 class="text-[19px] sm:text-[23px] font-black text-[#1e3a8a] tracking-tight leading-snug break-words mb-1.5" x-text="data.settings.namaInstitusi"></h1>
                 <p class="text-[12px] sm:text-[13px] text-[#10b981] font-bold tracking-wide">Transformasi Digital untuk Masa Depan</p>
@@ -3566,9 +3654,7 @@
             <div class="flex flex-col items-center justify-center min-h-[64px] py-4 border-b border-slate-800 px-4 text-center relative">
                 <button @click="mobileMenuOpen = false" class="md:hidden absolute top-4 right-4 text-slate-400 hover:text-white"><i class="ph-bold ph-x text-lg"></i></button>
                 <template x-if="data.settings.showLogo && data.settings.logoUrl">
-                    <div class="logo-sidebar-wrap mb-3">
-                        <img :src="data.settings.logoUrl" alt="Logo Institusi" class="h-14 w-auto logo-maintain rounded-md">
-                    </div>
+                    <img :src="processedLogoUrl || data.settings.logoUrl" alt="Logo Institusi" class="h-16 w-auto logo-maintain logo-true-shadow mb-3">
                 </template>
                 <h1 class="text-[15px] font-black tracking-tight text-white leading-tight whitespace-nowrap">Sistem Akademik <span class="text-[#10b981]">Terpadu</span></h1>
                 <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1" x-text="(data.settings.tahunAjaran || '') + ' • ' + (data.settings.semester || '')"></p>
@@ -4462,8 +4548,8 @@
                                 <div class="p-5 bg-slate-50 rounded-2xl border border-slate-200">
                                     <h4 class="text-[11px] font-black text-slate-800 uppercase tracking-widest mb-4">Logo Institusi</h4>
                                     <div class="flex items-center space-x-6">
-                                        <div class="shrink-0 w-24 h-24 bg-white logo-preview-surface border-2 border-dashed border-slate-300 rounded-xl flex items-center justify-center overflow-hidden relative p-2 shadow-inner">
-                                            <template x-if="data.settings.logoUrl"><img :src="data.settings.logoUrl" class="w-full h-full object-contain logo-maintain rounded-lg"></template>
+                                        <div class="shrink-0 w-24 h-24 bg-white border-2 border-dashed border-slate-300 rounded-xl flex items-center justify-center overflow-hidden relative p-2 shadow-inner">
+                                            <template x-if="data.settings.logoUrl"><img :src="processedLogoUrl || data.settings.logoUrl" class="w-full h-full object-contain logo-maintain"></template>
                                             <template x-if="!data.settings.logoUrl"><i class="ph-fill ph-image text-3xl text-slate-300"></i></template>
                                             <div class="absolute inset-0 bg-slate-900/50 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity cursor-pointer rounded-xl">
                                                 <i class="ph-bold ph-upload-simple text-white text-xl"></i><input type="file" accept="image/png, image/jpeg, image/jpg" @change="handleLogoUpload" class="absolute inset-0 opacity-0 cursor-pointer w-full h-full">
@@ -4474,7 +4560,7 @@
                                                 <input type="checkbox" x-model="data.settings.showLogo" class="w-4 h-4 rounded text-[#1e3a8a] focus:ring-[#1e3a8a] border-slate-300">
                                                 <span class="text-xs font-bold text-slate-700">Tampilkan Logo di Halaman Login & Sidebar</span>
                                             </label>
-                                            <button type="button" @click="data.settings.logoUrl = ''; data.settings.showLogo = false" x-show="data.settings.logoUrl" class="text-[10px] font-bold text-red-500 uppercase tracking-widest bg-red-50 px-3 py-1 rounded-lg">Hapus Logo</button>
+                                            <button type="button" @click="data.settings.logoUrl = ''; data.settings.showLogo = false; processedLogoUrl = ''" x-show="data.settings.logoUrl" class="text-[10px] font-bold text-red-500 uppercase tracking-widest bg-red-50 px-3 py-1 rounded-lg">Hapus Logo</button>
                                         </div>
                                     </div>
                                 </div>
