@@ -515,7 +515,40 @@
         };
 
         const dbHelpers = {
-            allowedCollections: new Set(['Pengguna', 'Materi', 'Tugas', 'Kelas', 'Jadwal', 'Informasi', 'Pesan', 'BerkasGuru', 'Pengaturan', 'Files']),
+            allowedCollections: new Set(['Pengguna', 'Materi', 'Tugas', 'Kelas', 'Jadwal', 'Informasi', 'Pesan', 'BerkasGuru', 'Pengaturan', 'Files', 'PeriodData']),
+            periodScopedCollections: new Set(['Materi', 'Tugas', 'Kelas', 'Jadwal', 'Informasi', 'BerkasGuru']),
+            normalizeTahunAjaran(raw) {
+                const s = String(raw || '').trim().replace(/\s+/g, ' ');
+                if (!s) return '2026/2027';
+                const m = s.match(/^(\d{4})\s*[\/\-]\s*(\d{4})$/);
+                if (m) return `${m[1]}/${m[2]}`;
+                return s;
+            },
+            normalizeSemester(raw) {
+                const s = String(raw || '').trim().toLowerCase();
+                if (s === 'genap') return 'Genap';
+                return 'Ganjil';
+            },
+            makePeriodKey(tahunAjaran, semester) {
+                const ta = this.normalizeTahunAjaran(tahunAjaran);
+                const sem = this.normalizeSemester(semester);
+                const safeTa = ta.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || '2026-2027';
+                return `${safeTa}_${sem}`;
+            },
+            parsePeriodKey(key) {
+                const raw = String(key || '').trim();
+                const idx = raw.lastIndexOf('_');
+                const taRaw = idx > 0 ? raw.slice(0, idx) : raw;
+                const semRaw = idx > 0 ? raw.slice(idx + 1) : 'Ganjil';
+                const ta = this.normalizeTahunAjaran(taRaw);
+                const sem = this.normalizeSemester(semRaw);
+                return { key: this.makePeriodKey(ta, sem), tahunAjaran: ta, semester: sem, label: `${ta} • ${sem}` };
+            },
+            resolveCollectionPath(collection, activePeriodKey, legacyPeriodKey) {
+                if (!this.periodScopedCollections.has(collection)) return collection;
+                if (!activePeriodKey || !legacyPeriodKey || activePeriodKey === legacyPeriodKey) return collection;
+                return `PeriodData/${encodeURIComponent(activePeriodKey)}/${collection}`;
+            },
             parseMap(val) {
                 if (!val) return {};
                 if (typeof val === 'object' && !Array.isArray(val)) return { ...val };
@@ -604,6 +637,37 @@
         const apiClient = {
             currentUser: null,
             _prefetchedUsersObj: null,
+            _prefetchedSettings: null,
+            activePeriodKey: '',
+            legacyPeriodKey: '',
+            activeTahunAjaran: '2026/2027',
+            activeSemester: 'Ganjil',
+
+            syncPeriodFromSettings(settingsObj) {
+                const s = (settingsObj && typeof settingsObj === 'object') ? settingsObj : {};
+                const ta = dbHelpers.normalizeTahunAjaran(s.tahunAjaran || this.activeTahunAjaran || '2026/2027');
+                const sem = dbHelpers.normalizeSemester(s.semester || this.activeSemester || 'Ganjil');
+                const activeKey = dbHelpers.makePeriodKey(ta, sem);
+                const legacyKey = (s.legacyPeriodKey && String(s.legacyPeriodKey).trim())
+                    ? String(s.legacyPeriodKey).trim()
+                    : (this.legacyPeriodKey || activeKey);
+                this.activeTahunAjaran = ta;
+                this.activeSemester = sem;
+                this.activePeriodKey = activeKey;
+                this.legacyPeriodKey = legacyKey;
+                return { activePeriodKey: activeKey, legacyPeriodKey: legacyKey, tahunAjaran: ta, semester: sem };
+            },
+
+            colPath(collection, overridePeriodKey = null) {
+                const pKey = overridePeriodKey || this.activePeriodKey;
+                return dbHelpers.resolveCollectionPath(collection, pKey, this.legacyPeriodKey);
+            },
+
+            async ensurePeriodSynced() {
+                if (this.activePeriodKey && this.legacyPeriodKey) return;
+                const s = await fbApi.get('Pengaturan').catch(() => null);
+                this.syncPeriodFromSettings(s || {});
+            },
 
             async authGet() {
                 const saved = dbHelpers.getSavedSession();
@@ -623,6 +687,10 @@
                         dbHelpers.clearSession();
                         this.currentUser = null;
                         return { authenticated: false, maintenanceBlocked: true, settings: dbPengaturan };
+                    }
+                    if (dbPengaturan) {
+                        this.syncPeriodFromSettings(dbPengaturan);
+                        this._prefetchedSettings = dbPengaturan;
                     }
                     const profile = {
                         id: String(user.id),
@@ -688,6 +756,10 @@
                     };
                     this.currentUser = profile;
                     this._prefetchedUsersObj = usersObj;
+                    if (dbPengaturan) {
+                        this.syncPeriodFromSettings(dbPengaturan);
+                        this._prefetchedSettings = dbPengaturan;
+                    }
                     dbHelpers.saveSession(profile);
                     return { authenticated: true, user: profile };
                 }
@@ -719,6 +791,7 @@
             async dbGet(action, params = {}) {
                 if (action === 'public_settings') {
                     const s = await fbApi.get('Pengaturan');
+                    if (s) this.syncPeriodFromSettings(s);
                     return s || {};
                 }
                 const me = this.currentUser || dbHelpers.getSavedSession();
@@ -726,19 +799,43 @@
 
                 if (action === 'bootstrap') {
                     const prefetchedUsers = this._prefetchedUsersObj;
+                    const prefetchedSettings = this._prefetchedSettings;
                     this._prefetchedUsersObj = null;
+                    this._prefetchedSettings = null;
                     const isSiswa = me.role === 'siswa';
 
-                    const [dbPengguna, dbMateri, dbTugas, dbKelas, dbJadwal, dbInformasi, dbPesan, dbBerkasGuru, dbPengaturan] = await Promise.all([
+                    // 1. Pastikan Pengaturan & Periode Aktif selalu sinkron sebelum membaca koleksi akademik
+                    const dbPengaturan = prefetchedSettings || (await fbApi.get('Pengaturan')) || {};
+                    const pInfo = this.syncPeriodFromSettings(dbPengaturan);
+
+                    // Kunci jangkar periode legacy satu kali di Firebase (oleh Admin) agar data lama tidak pernah bergeser
+                    if (me.role === 'admin' && !dbPengaturan.legacyPeriodKey) {
+                        const initReg = { ...(dbPengaturan.periodRegistry || {}) };
+                        initReg[pInfo.legacyPeriodKey] = {
+                            key: pInfo.legacyPeriodKey,
+                            tahunAjaran: pInfo.tahunAjaran,
+                            semester: pInfo.semester,
+                            isLegacy: true,
+                            updatedAt: new Date().toISOString()
+                        };
+                        dbPengaturan.legacyPeriodKey = pInfo.legacyPeriodKey;
+                        dbPengaturan.periodRegistry = initReg;
+                        fbApi.patch('Pengaturan', {
+                            legacyPeriodKey: pInfo.legacyPeriodKey,
+                            periodRegistry: initReg
+                        }).catch(() => {});
+                    }
+
+                    // 2. Muat koleksi global + koleksi akademik TERISOLASI khusus periode aktif!
+                    const [dbPengguna, dbMateri, dbTugas, dbKelas, dbJadwal, dbInformasi, dbPesan, dbBerkasGuru] = await Promise.all([
                         prefetchedUsers ? Promise.resolve(prefetchedUsers) : fbApi.get('Pengguna'),
-                        fbApi.get('Materi'),
-                        fbApi.get('Tugas'),
-                        isSiswa ? Promise.resolve(null) : fbApi.get('Kelas'),
-                        fbApi.get('Jadwal'),
-                        fbApi.get('Informasi'),
+                        fbApi.get(this.colPath('Materi')),
+                        fbApi.get(this.colPath('Tugas')),
+                        isSiswa ? Promise.resolve(null) : fbApi.get(this.colPath('Kelas')),
+                        fbApi.get(this.colPath('Jadwal')),
+                        fbApi.get(this.colPath('Informasi')),
                         fbApi.get('Pesan'),
-                        isSiswa ? Promise.resolve(null) : fbApi.get('BerkasGuru'),
-                        fbApi.get('Pengaturan')
+                        isSiswa ? Promise.resolve(null) : fbApi.get(this.colPath('BerkasGuru'))
                     ]);
                     const toArray = (obj) => obj ? Object.values(obj).filter(Boolean) : [];
                     const users = toArray(dbPengguna).map(u => dbHelpers.sanitizeUser(u, me.role)).filter(Boolean);
@@ -772,14 +869,81 @@
                             pengumpulanMap: dbHelpers.mergedSubs(t)
                         }));
                     }
-                    return { users, materi, tugas, kelas, jadwal, informasi, pesan, berkasGuru, settings: dbPengaturan || {} };
+                    return { users, materi, tugas, kelas, jadwal, informasi, pesan, berkasGuru, settings: dbPengaturan, periodKey: pInfo.activePeriodKey };
+                }
+
+                if (action === 'periods') {
+                    if (me.role !== 'admin') throw new Error('Hanya Admin yang dapat melihat daftar arsip periode.');
+                    const [cfg, periodDataAll, legMateri, legTugas, legKelas, legJadwal, legInfo, legBerkas] = await Promise.all([
+                        fbApi.get('Pengaturan').catch(() => ({})),
+                        fbApi.get('PeriodData').catch(() => ({})),
+                        fbApi.get('Materi').catch(() => null),
+                        fbApi.get('Tugas').catch(() => null),
+                        fbApi.get('Kelas').catch(() => null),
+                        fbApi.get('Jadwal').catch(() => null),
+                        fbApi.get('Informasi').catch(() => null),
+                        fbApi.get('BerkasGuru').catch(() => null)
+                    ]);
+                    const pInfo = this.syncPeriodFromSettings(cfg || {});
+                    const cnt = (obj) => obj && typeof obj === 'object' ? Object.values(obj).filter(Boolean).length : 0;
+                    const map = new Map();
+
+                    const upsert = (key, meta = {}) => {
+                        const parsed = dbHelpers.parsePeriodKey(key);
+                        const prev = map.get(parsed.key) || {
+                            key: parsed.key,
+                            tahunAjaran: parsed.tahunAjaran,
+                            semester: parsed.semester,
+                            label: parsed.label,
+                            isActive: parsed.key === pInfo.activePeriodKey,
+                            isLegacy: parsed.key === pInfo.legacyPeriodKey,
+                            counts: { materi: 0, tugas: 0, kelas: 0, jadwal: 0, informasi: 0, berkas: 0, total: 0 }
+                        };
+                        map.set(parsed.key, { ...prev, ...meta, isActive: parsed.key === pInfo.activePeriodKey, isLegacy: parsed.key === pInfo.legacyPeriodKey });
+                    };
+
+                    upsert(pInfo.legacyPeriodKey);
+                    upsert(pInfo.activePeriodKey);
+                    Object.keys((cfg && cfg.periodRegistry) || {}).forEach(k => upsert(k));
+                    Object.keys(periodDataAll || {}).forEach(k => upsert(k));
+
+                    // Isi statistik jumlah data riil per periode
+                    for (const [key, item] of map.entries()) {
+                        if (key === pInfo.legacyPeriodKey) {
+                            const c = {
+                                materi: cnt(legMateri), tugas: cnt(legTugas), kelas: cnt(legKelas),
+                                jadwal: cnt(legJadwal), informasi: cnt(legInfo), berkas: cnt(legBerkas)
+                            };
+                            c.total = c.materi + c.tugas + c.kelas + c.jadwal + c.informasi + c.berkas;
+                            item.counts = c;
+                        } else {
+                            const bucket = (periodDataAll && periodDataAll[key]) || {};
+                            const c = {
+                                materi: cnt(bucket.Materi), tugas: cnt(bucket.Tugas), kelas: cnt(bucket.Kelas),
+                                jadwal: cnt(bucket.Jadwal), informasi: cnt(bucket.Informasi), berkas: cnt(bucket.BerkasGuru)
+                            };
+                            c.total = c.materi + c.tugas + c.kelas + c.jadwal + c.informasi + c.berkas;
+                            item.counts = c;
+                        }
+                    }
+
+                    const list = Array.from(map.values()).sort((a, b) => {
+                        if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+                        if (b.tahunAjaran !== a.tahunAjaran) return b.tahunAjaran.localeCompare(a.tahunAjaran, 'id');
+                        return (b.semester === 'Genap' ? 1 : 0) - (a.semester === 'Genap' ? 1 : 0);
+                    });
+                    return { activePeriodKey: pInfo.activePeriodKey, legacyPeriodKey: pInfo.legacyPeriodKey, periods: list };
                 }
 
                 if (action === 'collection') {
                     const col = String(params.name || '');
                     if (!dbHelpers.allowedCollections.has(col)) throw new Error('Koleksi tidak dikenal.');
-                    const raw = await fbApi.get(col);
-                    if (col === 'Pengaturan') return raw || {};
+                    await this.ensurePeriodSynced();
+                    const raw = await fbApi.get(this.colPath(col));
+                    if (col === 'Pengaturan') {
+                        if (raw) this.syncPeriodFromSettings(raw);
+                        return raw || {};
+                    }
                     const arr = raw ? Object.values(raw).filter(Boolean) : [];
                     if (col === 'Pengguna') return arr.map(u => dbHelpers.sanitizeUser(u, me.role)).filter(Boolean);
                     if (col === 'Informasi') return arr.sort((a, b) => (Number(a.orderIndex) || 0) - (Number(b.orderIndex) || 0));
@@ -794,7 +958,7 @@
                         }
                         return arr.map(t => ({ ...t, nilaiMap: dbHelpers.mergedGrades(t), pengumpulanMap: dbHelpers.mergedSubs(t) }));
                     }
-                    if (me.role === 'siswa' && ['Materi', 'Jadwal'].includes(col)) {
+                    if (me.role === 'siswa' && ['Materi', 'Jadwal', 'Informasi'].includes(col)) {
                         return arr.filter(x => dbHelpers.kelasMatch(x.kelasTarget, me.info));
                     }
                     return arr;
@@ -895,9 +1059,11 @@
                 }
 
                 if (action === 'submit_task') {
+                    await this.ensurePeriodSynced();
+                    const tugasPath = this.colPath('Tugas');
                     const tugasId = String(body.tugasId || '');
-                    const tugas = await fbApi.get(`Tugas/${encodeURIComponent(tugasId)}`);
-                    if (!tugas) throw new Error('Tugas tidak ditemukan.');
+                    const tugas = await fbApi.get(`${tugasPath}/${encodeURIComponent(tugasId)}`);
+                    if (!tugas) throw new Error('Tugas tidak ditemukan pada periode aktif saat ini.');
                     if (me.role === 'siswa') {
                         if (tugas.deadline && dbHelpers.isExpiredWib(tugas.deadline)) {
                             throw new Error(`Batas waktu pengumpulan tugas (${tugas.deadline}) sudah habis.`);
@@ -913,10 +1079,11 @@
                         url: String(body.url || ''),
                         name: String(body.name || 'jawaban'),
                         date: new Date().toLocaleDateString('id-ID'),
-                        submittedAt: new Date().toISOString()
+                        submittedAt: new Date().toISOString(),
+                        periodKey: this.activePeriodKey
                     };
-                    // ATOMIC PUT hanya ke sub-node siswa ini (anti race-condition!)
-                    await fbApi.put(`Tugas/${encodeURIComponent(tugasId)}/pengumpulanMap/${encodeURIComponent(me.id)}`, submission);
+                    // ATOMIC PUT hanya ke sub-node siswa ini di periode aktif (anti race-condition & anti bentrok periode!)
+                    await fbApi.put(`${tugasPath}/${encodeURIComponent(tugasId)}/pengumpulanMap/${encodeURIComponent(me.id)}`, submission);
                     if (prevSub && prevSub.url && prevSub.url !== submission.url) {
                         await dbHelpers.cleanupOrphanFiles(prevSub);
                     }
@@ -924,9 +1091,11 @@
                 }
 
                 if (action === 'save_grades') {
+                    await this.ensurePeriodSynced();
+                    const tugasPath = this.colPath('Tugas');
                     const tugasId = String(body.tugasId || '');
-                    const tugas = await fbApi.get(`Tugas/${encodeURIComponent(tugasId)}`);
-                    if (!tugas) throw new Error('Tugas tidak ditemukan.');
+                    const tugas = await fbApi.get(`${tugasPath}/${encodeURIComponent(tugasId)}`);
+                    if (!tugas) throw new Error('Tugas tidak ditemukan pada periode aktif saat ini.');
                     const merged = { ...dbHelpers.mergedGrades(tugas) };
                     for (const [sid, rawVal] of Object.entries(body.grades || {})) {
                         if (rawVal === '' || rawVal === null || rawVal === undefined) {
@@ -939,8 +1108,8 @@
                             }
                         }
                     }
-                    // ATOMIC PATCH hanya pada nilaiMap (tidak menimpa pengumpulanMap siswa!)
-                    await fbApi.patch(`Tugas/${encodeURIComponent(tugasId)}`, { nilaiMap: merged, nilai: null });
+                    // ATOMIC PATCH hanya pada nilaiMap di periode aktif (tidak menimpa pengumpulanMap siswa!)
+                    await fbApi.patch(`${tugasPath}/${encodeURIComponent(tugasId)}`, { nilaiMap: merged, nilai: null });
                     return { success: true, nilaiMap: merged };
                 }
 
@@ -995,9 +1164,10 @@
                 }
 
                 if (action === 'reorder_info') {
+                    await this.ensurePeriodSynced();
                     const patchData = {};
                     (body.items || []).forEach((it, idx) => { if (it && it.id) patchData[`${it.id}/orderIndex`] = idx; });
-                    if (Object.keys(patchData).length) await fbApi.patch('Informasi', patchData);
+                    if (Object.keys(patchData).length) await fbApi.patch(this.colPath('Informasi'), patchData);
                     return { success: true };
                 }
 
@@ -1033,11 +1203,47 @@
 
                 if (action === 'save_settings') {
                     const s = body.settings || {};
+                    const existingCfg = (await fbApi.get('Pengaturan').catch(() => null)) || {};
+                    const prevTa = dbHelpers.normalizeTahunAjaran(existingCfg.tahunAjaran || this.activeTahunAjaran || '2026/2027');
+                    const prevSem = dbHelpers.normalizeSemester(existingCfg.semester || this.activeSemester || 'Ganjil');
+                    const prevPeriodKey = dbHelpers.makePeriodKey(prevTa, prevSem);
+
+                    // Jangkar periode legacy bersifat PERMANEN agar data lama tidak pernah tertimpa atau hilang!
+                    const legacyPeriodKey = (existingCfg.legacyPeriodKey && String(existingCfg.legacyPeriodKey).trim())
+                        ? String(existingCfg.legacyPeriodKey).trim()
+                        : prevPeriodKey;
+
+                    const newTa = dbHelpers.normalizeTahunAjaran(s.tahunAjaran || prevTa);
+                    const newSem = dbHelpers.normalizeSemester(s.semester || prevSem);
+                    const newPeriodKey = dbHelpers.makePeriodKey(newTa, newSem);
+
+                    const periodRegistry = { ...(existingCfg.periodRegistry || {}) };
+                    const nowIso = new Date().toISOString();
+                    if (!periodRegistry[legacyPeriodKey]) {
+                        const legParsed = dbHelpers.parsePeriodKey(legacyPeriodKey);
+                        periodRegistry[legacyPeriodKey] = {
+                            key: legacyPeriodKey,
+                            tahunAjaran: legParsed.tahunAjaran,
+                            semester: legParsed.semester,
+                            isLegacy: true,
+                            updatedAt: nowIso
+                        };
+                    }
+                    periodRegistry[newPeriodKey] = {
+                        key: newPeriodKey,
+                        tahunAjaran: newTa,
+                        semester: newSem,
+                        isLegacy: newPeriodKey === legacyPeriodKey,
+                        updatedAt: nowIso
+                    };
+
                     const daftarMapel = Array.isArray(s.daftarMapel) ? s.daftarMapel.map(m => String(m).trim()).filter(Boolean) : [];
-                    await fbApi.put('Pengaturan', {
+                    const payload = {
                         namaInstitusi: String(s.namaInstitusi || 'Sistem Akademik Terpadu').trim(),
-                        tahunAjaran: String(s.tahunAjaran || '2025/2026').trim(),
-                        semester: String(s.semester || 'Genap').trim(),
+                        tahunAjaran: newTa,
+                        semester: newSem,
+                        legacyPeriodKey,
+                        periodRegistry,
                         linkWebKimia: String(s.linkWebKimia || '').trim(),
                         logoUrl: String(s.logoUrl || ''),
                         showLogo: s.showLogo ? 'true' : 'false',
@@ -1047,8 +1253,48 @@
                         maintenanceMessage: String(s.maintenanceMessage || DEFAULT_MAINTENANCE_MSG).trim(),
                         maintenanceEstimate: String(s.maintenanceEstimate || '').trim(),
                         daftarMapel
+                    };
+                    await fbApi.put('Pengaturan', payload);
+                    this.syncPeriodFromSettings(payload);
+                    this._prefetchedSettings = payload;
+                    return { success: true, periodChanged: prevPeriodKey !== newPeriodKey, activePeriodKey: newPeriodKey, settings: payload };
+                }
+
+                if (action === 'copy_kelas_from_period') {
+                    if (me.role !== 'admin') throw new Error('Hanya Admin yang dapat menyalin daftar kelas.');
+                    await this.ensurePeriodSynced();
+                    const sourceKey = String(body.sourcePeriodKey || '').trim();
+                    if (!sourceKey || sourceKey === this.activePeriodKey) throw new Error('Pilih periode arsip sumber yang berbeda dari periode aktif.');
+                    const sourcePath = this.colPath('Kelas', sourceKey);
+                    const targetPath = this.colPath('Kelas');
+                    const [srcObj, dstObj] = await Promise.all([
+                        fbApi.get(sourcePath).catch(() => null),
+                        fbApi.get(targetPath).catch(() => null)
+                    ]);
+                    const srcList = Object.values(srcObj || {}).filter(Boolean);
+                    if (!srcList.length) throw new Error('Tidak ada data kelas pada periode sumber tersebut.');
+                    const existingNames = new Set(Object.values(dstObj || {}).filter(Boolean).map(k => String(k.namaKelas || '').trim().toUpperCase()));
+                    const patchData = {};
+                    const ts = Date.now();
+                    let copied = 0, skipped = 0;
+                    srcList.forEach((k, idx) => {
+                        const nama = String(k.namaKelas || '').trim();
+                        if (!nama || existingNames.has(nama.toUpperCase())) { skipped++; return; }
+                        existingNames.add(nama.toUpperCase());
+                        const newId = 'K' + ts + '_' + idx;
+                        patchData[newId] = {
+                            id: newId,
+                            namaKelas: nama,
+                            waliKelas: String(k.waliKelas || ''),
+                            jumlahSiswa: 0,
+                            periodKey: this.activePeriodKey,
+                            tahunAjaran: this.activeTahunAjaran,
+                            semester: this.activeSemester
+                        };
+                        copied++;
                     });
-                    return { success: true };
+                    if (copied > 0) await fbApi.patch(targetPath, patchData);
+                    return { success: true, copied, skipped };
                 }
 
                 if (action === 'restore_backup') {
@@ -1065,15 +1311,19 @@
                         if (!admins.length) throw new Error('Restore dibatalkan: minimal harus ada 1 akun Admin aktif.');
                     }
                     await fbApi.patch('', cleanDump, 60000);
+                    if (cleanDump.Pengaturan) this.syncPeriodFromSettings(cleanDump.Pengaturan);
                     return { success: true, restoredNodes: keys };
                 }
 
                 if (action === 'save_record') {
                     const collection = String(body.collection || '');
+                    if (!dbHelpers.allowedCollections.has(collection)) throw new Error('Koleksi tidak dikenal.');
+                    await this.ensurePeriodSynced();
+                    const basePath = this.colPath(collection);
                     const clean = { ...(body.record || {}) };
                     delete clean.isEdit;
                     delete clean.isManual;
-                    const existing = await fbApi.get(`${collection}/${encodeURIComponent(clean.id)}`);
+                    const existing = await fbApi.get(`${basePath}/${encodeURIComponent(clean.id)}`);
 
                     if (collection === 'Pengguna') {
                         const allUsers = await fbApi.get('Pengguna');
@@ -1091,6 +1341,30 @@
                         }
                     }
 
+                    // Anti-duplikasi ketat pada periode aktif untuk Kelas & Perangkat Guru
+                    if (collection === 'Kelas') {
+                        const allKelas = await fbApi.get(basePath);
+                        const targetNama = String(clean.namaKelas || '').trim().toUpperCase();
+                        const dupKelas = Object.values(allKelas || {}).filter(Boolean).find(k =>
+                            String(k.namaKelas || '').trim().toUpperCase() === targetNama && String(k.id) !== String(clean.id)
+                        );
+                        if (dupKelas) throw new Error(`Kelas "${clean.namaKelas}" sudah ada pada periode ${this.activeTahunAjaran} • ${this.activeSemester}.`);
+                    }
+
+                    if (collection === 'BerkasGuru') {
+                        const allBerkas = await fbApi.get(basePath);
+                        const gKey = String(clean.guru || '').trim().toLowerCase();
+                        const mKey = String(clean.mapel || '').trim().toLowerCase();
+                        const kKey = String(clean.kelasTarget || '').trim().toUpperCase();
+                        const dupBerkas = Object.values(allBerkas || {}).filter(Boolean).find(b =>
+                            String(b.id) !== String(clean.id) &&
+                            String(b.guru || '').trim().toLowerCase() === gKey &&
+                            String(b.mapel || '').trim().toLowerCase() === mKey &&
+                            String(b.kelasTarget || '').trim().toUpperCase() === kKey
+                        );
+                        if (dupBerkas) throw new Error(`Perangkat ajar "${clean.mapel}" kelas "${clean.kelasTarget}" untuk ${clean.guru} sudah terdaftar di periode aktif ini.`);
+                    }
+
                     if (collection === 'Tugas' && existing) {
                         if (existing.nilaiMap) clean.nilaiMap = existing.nilaiMap;
                         if (existing.pengumpulanMap) clean.pengumpulanMap = existing.pengumpulanMap;
@@ -1098,14 +1372,21 @@
                         if (existing.pengumpulan && !clean.pengumpulanMap) clean.pengumpulan = existing.pengumpulan;
                     }
 
-                    await fbApi.put(`${collection}/${encodeURIComponent(clean.id)}`, clean);
+                    if (dbHelpers.periodScopedCollections.has(collection)) {
+                        clean.periodKey = this.activePeriodKey;
+                        clean.tahunAjaran = this.activeTahunAjaran;
+                        clean.semester = this.activeSemester;
+                    }
+
+                    await fbApi.put(`${basePath}/${encodeURIComponent(clean.id)}`, clean);
                     return { success: true };
                 }
 
                 if (action === 'delete_kelas') {
+                    await this.ensurePeriodSynced();
                     const id = String(body.id || '');
                     const namaKelas = String(body.namaKelas || '').trim().toLowerCase();
-                    await fbApi.delete(`Kelas/${encodeURIComponent(id)}`);
+                    await fbApi.delete(`${this.colPath('Kelas')}/${encodeURIComponent(id)}`);
                     const dbUsers = await fbApi.get('Pengguna');
                     const fbUpdates = {};
                     Object.values(dbUsers || {}).filter(Boolean).forEach(u => {
@@ -1121,7 +1402,9 @@
                     const collection = String(body.collection || '');
                     const id = String(body.id || '');
                     if (collection === 'Pengguna' && id === me.id) throw new Error('Anda tidak dapat menghapus akun sendiri yang sedang login.');
-                    let existing = await fbApi.get(`${collection}/${encodeURIComponent(id)}`);
+                    await this.ensurePeriodSynced();
+                    const basePath = this.colPath(collection);
+                    let existing = await fbApi.get(`${basePath}/${encodeURIComponent(id)}`);
                     if (collection === 'Pesan' && !existing) {
                         const allPesan = await fbApi.get('Pesan');
                         if (allPesan && typeof allPesan === 'object') {
@@ -1134,7 +1417,7 @@
                             }
                         }
                     }
-                    await fbApi.delete(`${collection}/${encodeURIComponent(id)}`);
+                    await fbApi.delete(`${basePath}/${encodeURIComponent(id)}`);
                     if (existing) await dbHelpers.cleanupOrphanFiles(existing);
                     return { success: true };
                 }
@@ -1171,7 +1454,7 @@
                         if (savedTab && this.canAccessTab(savedTab)) this.activeTab = savedTab;
 
                         try {
-                            const cachedBoot = localStorage.getItem(BOOTSTRAP_CACHE_PREFIX + savedSession.id);
+                            const cachedBoot = localStorage.getItem(this.getBootstrapCacheKey(savedSession.id));
                             if (cachedBoot) {
                                 this.applyBootstrapPayload(JSON.parse(cachedBoot));
                                 hydratedFromCache = true;
@@ -1192,6 +1475,7 @@
                             if (authRes && authRes.authenticated && authRes.user) {
                                 this.applyAuthenticatedUser(authRes.user);
                                 await this.loadData({ silent: hydratedFromCache });
+                                if (this.activeTab === 'admin_settings' && this.userRole === 'admin') this.loadPeriodArchives();
                                 this.initRealtimeChat();
                             } else {
                                 this.forceLocalLogout();
@@ -1267,6 +1551,9 @@
                 newMapelInput: '',
                 showRestoreModal: false,
                 restoreForm: { fileName: '', data: null, summary: '', isRestoring: false },
+                periodArchives: [],
+                loadingPeriods: false,
+                copyingKelasPeriod: false,
                 dashBarTab: 'primary',
                 dashDonutHover: '',
                 dashBarHoverIdx: -1,
@@ -1377,11 +1664,65 @@
                     return div.innerHTML;
                 },
 
+                getActivePeriodKey() {
+                    return dbHelpers.makePeriodKey(
+                        this.data?.settings?.tahunAjaran || apiClient.activeTahunAjaran || '2026/2027',
+                        this.data?.settings?.semester || apiClient.activeSemester || 'Ganjil'
+                    );
+                },
+
+                getBootstrapCacheKey(uid = null, periodKey = null) {
+                    const id = String(uid || this.getMyId() || '');
+                    const pk = String(periodKey || this.getActivePeriodKey() || 'default');
+                    return `${BOOTSTRAP_CACHE_PREFIX}${id}_${pk}`;
+                },
+
                 setActiveTab(tabId) {
                     this.activeTab = tabId;
                     this.mobileMenuOpen = false;
                     if (tabId === 'chat') this.refreshChatContactList();
+                    if (tabId === 'admin_settings' && this.userRole === 'admin') this.loadPeriodArchives();
                     try { sessionStorage.setItem('lms_active_tab', tabId); } catch {}
+                },
+
+                async loadPeriodArchives() {
+                    if (this.userRole !== 'admin') return;
+                    this.loadingPeriods = true;
+                    try {
+                        const res = await apiClient.dbGet('periods');
+                        this.periodArchives = (res && Array.isArray(res.periods)) ? res.periods : [];
+                    } catch (e) {
+                        console.warn('Gagal memuat arsip periode:', e);
+                    } finally {
+                        this.loadingPeriods = false;
+                    }
+                },
+
+                async switchToArchivedPeriod(p) {
+                    if (!p || p.isActive || this.isLoading) return;
+                    this.data.settings.tahunAjaran = p.tahunAjaran;
+                    this.data.settings.semester = p.semester;
+                    await this.saveSettings();
+                },
+
+                async copyKelasFromArchive(sourcePeriodKey, sourceLabel) {
+                    if (!sourcePeriodKey || this.copyingKelasPeriod) return;
+                    this.copyingKelasPeriod = true;
+                    this.isLoading = true;
+                    try {
+                        const res = await apiClient.dbPost('copy_kelas_from_period', { sourcePeriodKey });
+                        await this.reloadCollection('Kelas');
+                        await this.loadPeriodArchives();
+                        this.showInfoList('Daftar Kelas Disalin', [
+                            `${res.copied || 0} kelas berhasil disalin dari ${sourceLabel} ke periode aktif (${this.data.settings.tahunAjaran} • ${this.data.settings.semester}).`,
+                            res.skipped ? `${res.skipped} kelas yang sudah ada dilewati otomatis (tanpa duplikasi).` : 'Tidak ada duplikasi kelas.'
+                        ]);
+                    } catch (err) {
+                        this.handleApiError(err, 'Gagal Menyalin Kelas');
+                    } finally {
+                        this.copyingKelasPeriod = false;
+                        this.isLoading = false;
+                    }
                 },
 
                 canAccessTab(tabId) {
@@ -1405,7 +1746,10 @@
                     if (!Array.isArray(merged.daftarMapel) || merged.daftarMapel.length === 0) {
                         merged.daftarMapel = [...DEFAULT_MAPEL_LIST];
                     }
+                    merged.tahunAjaran = dbHelpers.normalizeTahunAjaran(merged.tahunAjaran);
+                    merged.semester = dbHelpers.normalizeSemester(merged.semester);
                     this.data.settings = merged;
+                    apiClient.syncPeriodFromSettings(merged);
                     this.refreshProcessedLogo(merged.logoUrl);
                 },
 
@@ -2011,7 +2355,8 @@
                         const slim = { ...res, pesan: (res.pesan || []).slice(-120) };
                         const serialized = JSON.stringify(slim);
                         if (serialized.length < 1800000) {
-                            localStorage.setItem(BOOTSTRAP_CACHE_PREFIX + this.getMyId(), serialized);
+                            const pk = res.periodKey || this.getActivePeriodKey();
+                            localStorage.setItem(this.getBootstrapCacheKey(this.getMyId(), pk), serialized);
                         }
                     } catch {}
                 },
@@ -2119,9 +2464,26 @@
                 async saveSettings() {
                     this.isLoading = true;
                     try {
-                        await apiClient.dbPost('save_settings', { settings: this.data.settings });
-                        await this.reloadCollection('Pengaturan');
-                        this.showInfoList('Berhasil', ['Konfigurasi Sistem Berhasil Disimpan!']);
+                        this.data.settings.tahunAjaran = dbHelpers.normalizeTahunAjaran(this.data.settings.tahunAjaran);
+                        this.data.settings.semester = dbHelpers.normalizeSemester(this.data.settings.semester);
+                        const res = await apiClient.dbPost('save_settings', { settings: this.data.settings });
+                        if (res && res.settings) {
+                            this.applySettingsObject(res.settings);
+                            try { localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(res.settings)); } catch {}
+                        }
+                        if (res && res.periodChanged) {
+                            await this.loadData();
+                            await this.loadPeriodArchives();
+                            this.showInfoList('Periode Akademik Aktif Diperbarui', [
+                                `Periode aktif sekarang: ${this.data.settings.tahunAjaran} • Semester ${this.data.settings.semester}.`,
+                                'Seluruh data Materi, Tugas, Nilai, Jadwal, Informasi, Kelas, dan Perangkat Guru kini terpisah khusus untuk periode ini.',
+                                'Data Tahun Ajaran / Semester non-aktif tetap tersimpan aman sebagai arsip dan dapat dibuka kembali kapan saja.'
+                            ]);
+                        } else {
+                            await this.reloadCollection('Pengaturan');
+                            if (this.userRole === 'admin') await this.loadPeriodArchives();
+                            this.showInfoList('Berhasil', ['Konfigurasi Sistem Berhasil Disimpan!']);
+                        }
                     } catch (err) {
                         this.handleApiError(err, 'Gagal Menyimpan');
                     } finally {
@@ -3415,7 +3777,13 @@
                     this.loginError = '';
                     try {
                         sessionStorage.removeItem('lms_active_tab');
-                        if (prevId) localStorage.removeItem(BOOTSTRAP_CACHE_PREFIX + prevId);
+                        if (prevId) {
+                            const prefix = BOOTSTRAP_CACHE_PREFIX + prevId;
+                            for (let i = localStorage.length - 1; i >= 0; i--) {
+                                const k = localStorage.key(i);
+                                if (k && k.startsWith(prefix)) localStorage.removeItem(k);
+                            }
+                        }
                     } catch {}
                 },
 
@@ -3615,7 +3983,7 @@
                 syncLocalPesanCache() {
                     this.refreshChatContactList();
                     try {
-                        const key = BOOTSTRAP_CACHE_PREFIX + this.getMyId();
+                        const key = this.getBootstrapCacheKey();
                         const raw = localStorage.getItem(key);
                         if (!raw) return;
                         const parsed = JSON.parse(raw);
@@ -3948,7 +4316,7 @@
                     <div x-show="loginLoading" class="animate-spin rounded-full h-5 w-5 border-b-2 border-white" style="display: none;"></div>
                 </button>
             </form>
-            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.7 • Modern Analytics Edition</p>
+            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.8 • Multi-Period Isolated &amp; Analytics</p>
         </div>
     </div>
 
@@ -4038,7 +4406,8 @@
                     <h2 class="text-xs font-black text-slate-800 uppercase tracking-[1.2px] md:tracking-[2px] truncate" x-text="getMenuLabel(activeTab)"></h2>
                 </div>
                 <div class="flex items-center space-x-2 md:space-x-3 shrink-0">
-                    <span class="hidden lg:inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-500 bg-slate-50 px-3.5 py-2 rounded-full border border-slate-200/80">
+                    <span class="hidden md:inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-[#1e3a8a] bg-blue-50 px-3 py-1.5 rounded-full border border-blue-200" x-text="(data.settings.tahunAjaran || '') + ' • ' + (data.settings.semester || '')"></span>
+                    <span class="hidden xl:inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-500 bg-slate-50 px-3.5 py-2 rounded-full border border-slate-200/80">
                         <i class="ph-fill ph-calendar-blank text-[#1e3a8a]"></i>
                         <span x-text="getCurrentDate()"></span>
                     </span>
@@ -5171,9 +5540,80 @@
                                 </div>
 
                                 <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Nama Institusi</label><input type="text" x-model="data.settings.namaInstitusi" required class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"></div>
-                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
-                                    <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Tahun Ajaran</label><input type="text" x-model="data.settings.tahunAjaran" required class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"></div>
-                                    <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Semester</label><select x-model="data.settings.semester" class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"><option value="Ganjil">Ganjil</option><option value="Genap">Genap</option></select></div>
+
+                                <!-- Panel Manajemen Periode Akademik (Isolasi Data per Tahun Ajaran & Semester) -->
+                                <div class="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-4">
+                                    <div class="flex items-start justify-between gap-3 flex-wrap">
+                                        <div class="flex items-start gap-3 min-w-0">
+                                            <div class="w-10 h-10 rounded-xl bg-blue-50 text-[#1e3a8a] flex items-center justify-center shrink-0">
+                                                <i class="ph-fill ph-calendar-dots text-xl"></i>
+                                            </div>
+                                            <div class="min-w-0">
+                                                <div class="flex items-center gap-2 flex-wrap">
+                                                    <h4 class="text-[11px] font-black text-slate-800 uppercase tracking-widest">Periode Akademik Aktif (Isolasi Data)</h4>
+                                                    <span class="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-black uppercase tracking-wider" x-text="'Aktif: ' + (data.settings.tahunAjaran || '-') + ' • ' + (data.settings.semester || '-')"></span>
+                                                </div>
+                                                <p class="text-[10px] text-slate-500 font-medium mt-1 leading-relaxed">Data <b>Materi, Tugas, Nilai, Pengumpulan, Jadwal, Informasi, Kelas, dan Perangkat Guru</b> terpisah otomatis sesuai Tahun Ajaran &amp; Semester aktif tanpa bentrok atau duplikasi. Periode non-aktif tersimpan aman sebagai arsip.</p>
+                                            </div>
+                                        </div>
+                                        <button type="button" @click="saveSettings()" class="shrink-0 px-3.5 py-2 bg-[#1e3a8a] hover:bg-[#1e40af] text-white rounded-xl text-[10px] font-black uppercase tracking-wider shadow-sm">
+                                            <i class="ph-bold ph-check-circle mr-1"></i> Terapkan Periode
+                                        </button>
+                                    </div>
+
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                        <div>
+                                            <label class="block text-[10px] font-black text-slate-500 mb-1.5 uppercase">Tahun Ajaran (Format: 2026/2027)</label>
+                                            <input type="text" x-model="data.settings.tahunAjaran" required placeholder="2026/2027" class="w-full px-4 py-3 text-sm border border-slate-200 rounded-xl outline-none bg-white font-bold focus:border-[#1e3a8a]">
+                                        </div>
+                                        <div>
+                                            <label class="block text-[10px] font-black text-slate-500 mb-1.5 uppercase">Semester</label>
+                                            <select x-model="data.settings.semester" class="w-full px-4 py-3 text-sm border border-slate-200 rounded-xl outline-none bg-white font-bold focus:border-[#1e3a8a]">
+                                                <option value="Ganjil">Ganjil</option>
+                                                <option value="Genap">Genap</option>
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    <!-- Daftar Periode Tersimpan (Aktif & Arsip Non-Aktif) -->
+                                    <div class="pt-3 border-t border-slate-200/80 space-y-2.5">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <span class="text-[10px] font-black text-slate-500 uppercase tracking-wider">Arsip &amp; Daftar Periode Tersimpan</span>
+                                            <button type="button" @click="loadPeriodArchives()" class="text-[10px] font-bold text-[#1e3a8a] hover:underline flex items-center gap-1">
+                                                <i class="ph-bold ph-arrows-clockwise" :class="loadingPeriods && 'animate-spin'"></i> Segarkan
+                                            </button>
+                                        </div>
+                                        <div x-show="loadingPeriods && !periodArchives.length" class="text-[11px] text-slate-400 italic py-2">Memuat daftar periode tersimpan...</div>
+                                        <div class="space-y-2" x-show="periodArchives.length > 0">
+                                            <template x-for="p in periodArchives" :key="p.key">
+                                                <div class="p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white"
+                                                    :class="p.isActive ? 'border-emerald-300 ring-1 ring-emerald-500/20' : 'border-slate-200'">
+                                                    <div class="min-w-0">
+                                                        <div class="flex items-center gap-2 flex-wrap">
+                                                            <span class="text-xs font-black text-slate-800" x-text="p.label"></span>
+                                                            <span x-show="p.isActive" class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[8px] font-black uppercase tracking-wider border border-emerald-200">Aktif</span>
+                                                            <span x-show="!p.isActive" class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[8px] font-black uppercase tracking-wider">Arsip Non-Aktif</span>
+                                                        </div>
+                                                        <p class="text-[10px] text-slate-500 font-medium mt-0.5" x-text="`${p.counts.materi} Materi • ${p.counts.tugas} Tugas • ${p.counts.kelas} Kelas • ${p.counts.jadwal} Jadwal • ${p.counts.informasi} Info • ${p.counts.berkas} Perangkat`"></p>
+                                                    </div>
+                                                    <div class="flex items-center gap-2 shrink-0">
+                                                        <button type="button" x-show="!p.isActive && (data.adminKelas || []).length === 0 && p.counts.kelas > 0"
+                                                            @click="copyKelasFromArchive(p.key, p.label)"
+                                                            :disabled="copyingKelasPeriod"
+                                                            class="px-2.5 py-1.5 bg-emerald-50 hover:bg-[#10b981] text-emerald-700 hover:text-white border border-emerald-200 rounded-lg text-[9px] font-black uppercase tracking-wide transition-colors disabled:opacity-50"
+                                                            title="Salin daftar kelas ke periode aktif tanpa duplikasi">
+                                                            <i class="ph-bold ph-copy mr-1"></i> Salin Kelas
+                                                        </button>
+                                                        <button type="button" x-show="!p.isActive"
+                                                            @click="switchToArchivedPeriod(p)"
+                                                            class="px-3 py-1.5 bg-blue-50 hover:bg-[#1e3a8a] text-[#1e3a8a] hover:text-white rounded-lg text-[10px] font-black uppercase tracking-wide transition-colors">
+                                                            Aktifkan
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            </template>
+                                        </div>
+                                    </div>
                                 </div>
                                 <div><label class="block text-[10px] font-black text-slate-500 mb-2 uppercase">Tautan Web Kimia (Muncul di Sidebar)</label><input type="url" x-model="data.settings.linkWebKimia" placeholder="https://..." class="w-full px-5 py-3.5 text-sm border border-slate-200 rounded-2xl outline-none bg-slate-50 font-bold"></div>
 
