@@ -111,8 +111,13 @@
         /* Garis & Pembatas */
         html.dark .border-slate-50,
         html.dark .border-slate-100 { border-color: #1e293b !important; }
-        html.dark .border-slate-200 { border-color: #293548 !important; }
+        html.dark .border-slate-200,
+        html.dark .border-slate-200\/80,
+        html.dark .border-slate-200\/70 { border-color: #293548 !important; }
         html.dark .border-slate-300 { border-color: #334155 !important; }
+        html.dark .border-l-\[\#1e3a8a\] { border-left-color: #3b82f6 !important; }
+        html.dark .border-l-red-600 { border-left-color: #ef4444 !important; }
+        html.dark .hover\:text-slate-800:hover { color: #f8fafc !important; }
         html.dark .border-blue-100,
         html.dark .border-blue-200 { border-color: rgba(59, 130, 246, 0.35) !important; }
         html.dark .border-emerald-200,
@@ -180,6 +185,32 @@
         .logo-maintain { filter: none !important; mix-blend-mode: normal !important; }
         .logo-true-shadow { filter: drop-shadow(0 4px 10px rgba(15, 23, 42, 0.18)) !important; }
         html.dark .logo-true-shadow { filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5)) !important; }
+
+        /* Palet Warna Analitik (Biru Tua, Hijau, Putih, Merah) Adaptif Terang & Gelap */
+        :root {
+            --chart-navy: #1e3a8a;
+            --chart-navy-soft: #2563eb;
+            --chart-green: #059669;
+            --chart-green-soft: #10b981;
+            --chart-red: #dc2626;
+            --chart-red-soft: #ef4444;
+            --chart-track: #e2e8f0;
+        }
+        html.dark {
+            --chart-navy: #3b82f6;
+            --chart-navy-soft: #60a5fa;
+            --chart-green: #10b981;
+            --chart-green-soft: #34d399;
+            --chart-red: #ef4444;
+            --chart-red-soft: #f87171;
+            --chart-track: #1e293b;
+        }
+        .donut-ring-seg { transition: stroke-dasharray 0.55s cubic-bezier(0.22, 1, 0.36, 1), stroke-dashoffset 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, stroke-width 0.2s ease; cursor: pointer; }
+        .bar-col-fill { transition: height 0.5s cubic-bezier(0.22, 1, 0.36, 1), width 0.5s cubic-bezier(0.22, 1, 0.36, 1), transform 0.2s ease, opacity 0.2s ease; }
+        .lms-card-elevated { transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease; }
+        .lms-card-elevated:hover { transform: translateY(-2px); box-shadow: 0 12px 28px -10px rgba(30, 58, 138, 0.14); }
+        html.dark .lms-card-elevated:hover { box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.45); }
+        .lms-accent-stripe { background: linear-gradient(90deg, #1e3a8a 0%, #1e3a8a 48%, #059669 48%, #059669 78%, #dc2626 78%, #dc2626 100%); }
     </style>
 
     <script>
@@ -1236,6 +1267,27 @@
                 newMapelInput: '',
                 showRestoreModal: false,
                 restoreForm: { fileName: '', data: null, summary: '', isRestoring: false },
+                dashBarTab: 'primary',
+                dashDonutHover: '',
+                dashBarHoverIdx: -1,
+                dashCharts: {
+                    donutTitle: 'Status Pengumpulan & Ketuntasan',
+                    donutSubtitle: 'Distribusi keseluruhan tugas aktif',
+                    donutTotal: 0,
+                    donutCenterVal: '0%',
+                    donutCenterLabel: 'Partisipasi',
+                    donutSegments: [],
+                    barPrimaryTitle: 'Sebaran Siswa per Kelas',
+                    barSecondaryTitle: 'Progres Tugas Terbaru',
+                    barPrimaryItems: [],
+                    barSecondaryItems: [],
+                    barPrimaryMax: 10,
+                    kkmAvg: 75,
+                    ungradedCount: 0,
+                    siswaAvgScore: null,
+                    siswaTuntasCount: 0,
+                    kelasTotalCount: 0
+                },
                 _cache: { mapelList: [...DEFAULT_MAPEL_LIST], daftarKelas: [...DEFAULT_KELAS_LIST], waliKelasList: [], kelasCounts: {} },
 
                 data: {
@@ -1485,7 +1537,262 @@
                         kelasCounts,
                         chatUsersBase
                     };
+                    this.rebuildDashboardCharts(allStudents, studentsByKelas);
                     this.refreshChatContactList();
+                },
+
+                getGreetingTime() {
+                    const h = new Date().getHours();
+                    if (h < 11) return 'Selamat Pagi';
+                    if (h < 15) return 'Selamat Siang';
+                    if (h < 18) return 'Selamat Sore';
+                    return 'Selamat Malam';
+                },
+
+                getActiveDonutCenter() {
+                    const c = this.dashCharts || {};
+                    if (this.dashDonutHover) {
+                        const seg = (c.donutSegments || []).find(s => s.key === this.dashDonutHover);
+                        if (seg) return { val: seg.pct + '%', label: seg.shortLabel, countText: seg.count + ' data' };
+                    }
+                    return { val: c.donutCenterVal || '0%', label: c.donutCenterLabel || 'Total', countText: (c.donutTotal || 0) + ' total' };
+                },
+
+                buildDonutGeometry(rawSegments) {
+                    const R = 54;
+                    const C = 2 * Math.PI * R; // ~339.292
+                    const total = rawSegments.reduce((acc, s) => acc + (Number(s.count) || 0), 0);
+                    let accum = 0;
+                    const out = rawSegments.map(s => {
+                        const count = Number(s.count) || 0;
+                        const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+                        const arc = total > 0 ? (count / total) * C : 0;
+                        const gap = (arc > 4 && rawSegments.filter(x => (Number(x.count) || 0) > 0).length > 1) ? 2.5 : 0;
+                        const segLen = Math.max(0, arc - gap);
+                        const dasharray = `${segLen.toFixed(2)} ${C.toFixed(2)}`;
+                        const dashoffset = (-accum).toFixed(2);
+                        accum += arc;
+                        return { ...s, count, pct, dasharray, dashoffset };
+                    });
+                    return { total, segments: out };
+                },
+
+                rebuildDashboardCharts(allStudents = [], studentsByKelas = {}) {
+                    const kelasList = (this._cache && this._cache.daftarKelas) || [];
+                    const kelasCounts = (this._cache && this._cache.kelasCounts) || {};
+
+                    if (this.userRole === 'siswa') {
+                        const myTasks = this.getVisibleTugas();
+                        const myMateri = this.getVisibleMateri();
+                        let tuntas = 0, menunggu = 0, perluAksi = 0;
+                        let scoreSum = 0, scoreCount = 0;
+                        const scoreBars = [];
+
+                        for (let i = 0; i < myTasks.length; i++) {
+                            const t = myTasks[i];
+                            const sc = this.getStudentScore(t);
+                            const sub = this.getStudentSubmission(t);
+                            const kkm = Number(t.kkm || 75);
+                            let statusKey = 'belum';
+                            let barVal = 0;
+                            let barColor = 'var(--chart-red)';
+                            let statusLabel = 'Belum Kumpul';
+
+                            if (sc !== null && sc !== '' && !isNaN(Number(sc))) {
+                                const num = Math.max(0, Math.min(100, Number(sc)));
+                                scoreSum += num;
+                                scoreCount++;
+                                barVal = num;
+                                if (num >= kkm) {
+                                    tuntas++;
+                                    statusKey = 'tuntas';
+                                    barColor = 'var(--chart-green)';
+                                    statusLabel = 'Tuntas';
+                                } else {
+                                    perluAksi++;
+                                    statusKey = 'remidi';
+                                    barColor = 'var(--chart-red)';
+                                    statusLabel = 'Remidi';
+                                }
+                            } else if (sub) {
+                                menunggu++;
+                                statusKey = 'menunggu';
+                                barVal = 45;
+                                barColor = 'var(--chart-navy)';
+                                statusLabel = 'Menunggu Nilai';
+                            } else {
+                                perluAksi++;
+                            }
+
+                            scoreBars.push({
+                                id: t.id,
+                                label: String(t.judul || t.mapel || 'Tugas').slice(0, 14),
+                                fullLabel: `${t.mapel || ''} — ${t.judul || ''}`,
+                                value: sc !== null ? Number(sc) : null,
+                                displayVal: sc !== null ? String(sc) : (sub ? '✓' : '0'),
+                                pctHeight: Math.max(8, barVal),
+                                color: barColor,
+                                statusLabel,
+                                kkm
+                            });
+                        }
+
+                        const donutGeo = this.buildDonutGeometry([
+                            { key: 'tuntas', label: 'Tuntas (≥ KKM)', shortLabel: 'Tuntas', count: tuntas, color: 'var(--chart-green)', dotClass: 'bg-emerald-600' },
+                            { key: 'menunggu', label: 'Sudah Kumpul (Menunggu)', shortLabel: 'Terkumpul', count: menunggu, color: 'var(--chart-navy)', dotClass: 'bg-[#1e3a8a]' },
+                            { key: 'aksi', label: 'Belum Kumpul / Remidi', shortLabel: 'Perlu Aksi', count: perluAksi, color: 'var(--chart-red)', dotClass: 'bg-red-600' }
+                        ]);
+
+                        // Ringkasan Materi & Tugas per Mapel untuk Tab 2 Siswa
+                        const mapelMap = new Map();
+                        myMateri.forEach(m => {
+                            const k = String(m.mapel || 'Lainnya').trim();
+                            if (!mapelMap.has(k)) mapelMap.set(k, { mapel: k, materi: 0, tugas: 0 });
+                            mapelMap.get(k).materi++;
+                        });
+                        myTasks.forEach(t => {
+                            const k = String(t.mapel || 'Lainnya').trim();
+                            if (!mapelMap.has(k)) mapelMap.set(k, { mapel: k, materi: 0, tugas: 0 });
+                            mapelMap.get(k).tugas++;
+                        });
+                        const mapelArr = Array.from(mapelMap.values())
+                            .sort((a, b) => (b.materi + b.tugas) - (a.materi + a.tugas))
+                            .slice(0, 6);
+                        const maxMapelTotal = Math.max(1, ...mapelArr.map(x => x.materi + x.tugas));
+                        const secondaryItems = mapelArr.map(x => {
+                            const tot = x.materi + x.tugas;
+                            return {
+                                id: x.mapel,
+                                title: x.mapel,
+                                subtitle: `${x.materi} Materi • ${x.tugas} Tugas`,
+                                badgeText: `${tot} item`,
+                                greenPct: Math.round((x.tugas / maxMapelTotal) * 100),
+                                navyPct: Math.round((x.materi / maxMapelTotal) * 100),
+                                redPct: 0
+                            };
+                        });
+
+                        const avgScore = scoreCount > 0 ? Math.round((scoreSum / scoreCount) * 10) / 10 : null;
+                        const donePct = myTasks.length > 0 ? Math.round(((tuntas + menunggu) / myTasks.length) * 100) : 0;
+
+                        this.dashCharts = {
+                            donutTitle: 'Progres Tugas & Ketuntasan Saya',
+                            donutSubtitle: 'Ringkasan status pengumpulan & nilai',
+                            donutTotal: donutGeo.total,
+                            donutCenterVal: avgScore !== null ? String(avgScore) : (donePct + '%'),
+                            donutCenterLabel: avgScore !== null ? 'Rata-rata' : 'Terkumpul',
+                            donutSegments: donutGeo.segments,
+                            barPrimaryTitle: 'Grafik Nilai Tugas',
+                            barSecondaryTitle: 'Materi & Tugas / Mapel',
+                            barPrimaryItems: scoreBars.slice(-8),
+                            barSecondaryItems: secondaryItems,
+                            barPrimaryMax: 100,
+                            kkmAvg: 75,
+                            ungradedCount: perluAksi,
+                            siswaAvgScore: avgScore,
+                            siswaTuntasCount: tuntas,
+                            kelasTotalCount: kelasList.length
+                        };
+                        return;
+                    }
+
+                    // ADMIN & GURU ANALYTICS
+                    const tasks = this.data.adminTugas || this.data.tugas || [];
+                    let totalTuntas = 0, totalMenunggu = 0, totalBelumAtauRemidi = 0, ungradedTasks = 0;
+                    const taskProgressBars = [];
+
+                    for (let i = 0; i < tasks.length; i++) {
+                        const t = tasks[i];
+                        const targets = this.parseKelasTargetArray(t.kelasTarget);
+                        let matchedStudents;
+                        if (targets.includes('SEMUA')) {
+                            matchedStudents = allStudents;
+                        } else {
+                            matchedStudents = [];
+                            for (let k = 0; k < targets.length; k++) {
+                                const bucket = studentsByKelas[targets[k]];
+                                if (bucket) matchedStudents.push(...bucket);
+                            }
+                        }
+                        const subs = this.getMergedSubmissions(t);
+                        const grades = this.getMergedGrades(t);
+                        const kkm = Number(t.kkm || 75);
+                        let tuntas = 0, menunggu = 0, belumRemidi = 0;
+                        for (let j = 0; j < matchedStudents.length; j++) {
+                            const sid = matchedStudents[j].id;
+                            const rawGrade = grades[sid];
+                            const hasGrade = rawGrade !== undefined && rawGrade !== '' && !isNaN(Number(rawGrade));
+                            if (hasGrade) {
+                                if (Number(rawGrade) >= kkm) tuntas++;
+                                else belumRemidi++;
+                            } else if (subs[sid]) {
+                                menunggu++;
+                            } else {
+                                belumRemidi++;
+                            }
+                        }
+                        totalTuntas += tuntas;
+                        totalMenunggu += menunggu;
+                        totalBelumAtauRemidi += belumRemidi;
+                        if (menunggu > 0) ungradedTasks++;
+
+                        const tot = matchedStudents.length;
+                        taskProgressBars.push({
+                            id: t.id,
+                            taskRef: t,
+                            title: t.judul || 'Tanpa Judul',
+                            subtitle: `${t.mapel || '-'} • ${t.kelasTarget || 'Semua'}`,
+                            badgeText: `${tuntas + menunggu}/${tot}`,
+                            greenPct: tot > 0 ? Math.round((tuntas / tot) * 100) : 0,
+                            navyPct: tot > 0 ? Math.round((menunggu / tot) * 100) : 0,
+                            redPct: tot > 0 ? Math.max(0, 100 - Math.round((tuntas / tot) * 100) - Math.round((menunggu / tot) * 100)) : 0,
+                            tuntas, menunggu, belumRemidi, total: tot
+                        });
+                    }
+
+                    const donutGeo = this.buildDonutGeometry([
+                        { key: 'tuntas', label: 'Tuntas (≥ KKM)', shortLabel: 'Tuntas', count: totalTuntas, color: 'var(--chart-green)', dotClass: 'bg-emerald-600' },
+                        { key: 'menunggu', label: 'Terkumpul (Belum Dinilai)', shortLabel: 'Menunggu', count: totalMenunggu, color: 'var(--chart-navy)', dotClass: 'bg-[#1e3a8a]' },
+                        { key: 'belum', label: 'Belum Kumpul / Remidi', shortLabel: 'Belum/Remidi', count: totalBelumAtauRemidi, color: 'var(--chart-red)', dotClass: 'bg-red-600' }
+                    ]);
+                    const partPct = donutGeo.total > 0 ? Math.round(((totalTuntas + totalMenunggu) / donutGeo.total) * 100) : 0;
+
+                    // Diagram Batang Utama: Sebaran Siswa Aktif per Kelas
+                    const rawClassBars = kelasList.map(k => ({
+                        id: k,
+                        label: k,
+                        fullLabel: 'Kelas ' + k,
+                        value: kelasCounts[String(k).toUpperCase()] || 0
+                    }));
+                    const maxClassVal = Math.max(1, ...rawClassBars.map(x => x.value));
+                    const classBars = rawClassBars.map((x, idx) => ({
+                        ...x,
+                        displayVal: String(x.value),
+                        pctHeight: x.value > 0 ? Math.max(10, Math.round((x.value / maxClassVal) * 100)) : 4,
+                        color: x.value === 0
+                            ? 'var(--chart-red)'
+                            : (idx % 2 === 0 ? 'var(--chart-navy)' : 'var(--chart-green)'),
+                        statusLabel: `${x.value} siswa aktif`
+                    }));
+
+                    this.dashCharts = {
+                        donutTitle: 'Status Pengumpulan & Ketuntasan',
+                        donutSubtitle: `Rekap ${tasks.length} tugas & ${allStudents.length} siswa`,
+                        donutTotal: donutGeo.total,
+                        donutCenterVal: partPct + '%',
+                        donutCenterLabel: 'Partisipasi',
+                        donutSegments: donutGeo.segments,
+                        barPrimaryTitle: 'Sebaran Siswa / Kelas',
+                        barSecondaryTitle: 'Progres Tugas Terbaru',
+                        barPrimaryItems: classBars,
+                        barSecondaryItems: taskProgressBars.slice(0, 6),
+                        barPrimaryMax: maxClassVal,
+                        kkmAvg: 75,
+                        ungradedCount: ungradedTasks,
+                        siswaAvgScore: null,
+                        siswaTuntasCount: totalTuntas,
+                        kelasTotalCount: kelasList.length
+                    };
                 },
 
                 getUniqueMapelForFilter() { return this._cache.mapelList || DEFAULT_MAPEL_LIST; },
@@ -3591,7 +3898,8 @@
 
     <!-- Login Screen -->
     <div x-show="isAppReady && !isLoggedIn" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-gradient-to-br from-[#1e3a8a] to-[#047857] lms-hero-grad overflow-y-auto py-6 px-4">
-        <div class="relative w-full max-w-[430px] bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 sm:p-9 my-auto transition-all transform scale-100">
+        <div class="relative w-full max-w-[430px] bg-white rounded-2xl shadow-2xl border border-slate-100 p-6 sm:p-9 my-auto transition-all transform scale-100 overflow-hidden">
+            <div class="absolute top-0 inset-x-0 h-1.5 lms-accent-stripe"></div>
             <button type="button" @click="toggleTheme()" :title="isDarkMode ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'" :aria-label="isDarkMode ? 'Mode Terang' : 'Mode Gelap'" class="absolute top-4 right-4 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[10px] font-black uppercase tracking-wider transition-all">
                 <i class="text-sm" :class="isDarkMode ? 'ph-fill ph-sun text-amber-500' : 'ph-fill ph-moon text-[#1e3a8a]'"></i>
                 <span x-text="isDarkMode ? 'Terang' : 'Gelap'"></span>
@@ -3640,7 +3948,7 @@
                     <div x-show="loginLoading" class="animate-spin rounded-full h-5 w-5 border-b-2 border-white" style="display: none;"></div>
                 </button>
             </form>
-            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.6 • Dark Mode, Maintenance &amp; Smart Chat</p>
+            <p class="mt-5 text-center text-[10px] font-bold text-slate-400 tracking-wider uppercase">LMS v2.7 • Modern Analytics Edition</p>
         </div>
     </div>
 
@@ -3666,12 +3974,13 @@
                     <template x-for="item in menuItems" :key="item.id">
                         <button x-show="(item.roles || []).includes(userRole)" 
                             @click="setActiveTab(item.id)" 
-                            :class="activeTab === item.id ? 'bg-[#1e3a8a] text-white shadow-lg shadow-blue-900/30' : 'text-slate-400 hover:bg-slate-800 hover:text-white'"
-                            class="w-full flex items-center px-4 py-3 rounded-xl transition-all duration-150 text-left mb-1">
+                            :class="activeTab === item.id ? 'bg-gradient-to-r from-[#1e3a8a] to-[#1d4ed8] text-white shadow-lg shadow-blue-950/40 ring-1 ring-white/10' : 'text-slate-400 hover:bg-slate-800/80 hover:text-white'"
+                            class="w-full flex items-center px-4 py-3 rounded-xl transition-all duration-150 text-left mb-1 relative overflow-hidden">
+                            <span x-show="activeTab === item.id" class="absolute left-0 top-2 bottom-2 w-1 rounded-r-full bg-[#10b981]"></span>
                             <i :class="item.icon" class="text-lg mr-3"></i>
                             <span class="text-xs font-semibold whitespace-nowrap flex-1" x-text="item.label"></span>
                             <template x-if="item.id === 'chat' && getUnreadTotal() > 0">
-                                <span class="bg-red-500 text-white text-[9px] font-black px-2 py-0.5 rounded-full shadow-md animate-bounce" x-text="getUnreadTotal()"></span>
+                                <span class="bg-red-600 text-white text-[9px] font-black px-2 py-0.5 rounded-full shadow-md animate-bounce" x-text="getUnreadTotal()"></span>
                             </template>
                         </button>
                     </template>
@@ -3720,20 +4029,24 @@
                 <button type="button" @click="setActiveTab('admin_settings')" class="shrink-0 px-3 py-1 bg-slate-950 text-white rounded-lg text-[10px] font-black uppercase tracking-wider hover:bg-slate-800">Atur</button>
             </div>
             <!-- Header Desktop & Mobile -->
-            <header class="flex bg-white h-14 md:h-16 items-center justify-between px-3.5 md:px-6 lg:px-8 shadow-sm border-b border-slate-100 shrink-0 gap-2">
+            <header class="flex bg-white/95 backdrop-blur-md h-14 md:h-16 items-center justify-between px-3.5 md:px-6 lg:px-8 shadow-sm border-b border-slate-200/70 shrink-0 gap-2 relative">
                 <div class="flex items-center space-x-2.5 min-w-0">
                     <button @click="mobileMenuOpen = true" class="md:hidden p-2 bg-slate-50 text-slate-700 rounded-xl border border-slate-200 shrink-0">
                         <i class="ph-bold ph-list text-xl"></i>
                     </button>
+                    <span class="hidden sm:inline-block w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)] shrink-0"></span>
                     <h2 class="text-xs font-black text-slate-800 uppercase tracking-[1.2px] md:tracking-[2px] truncate" x-text="getMenuLabel(activeTab)"></h2>
                 </div>
                 <div class="flex items-center space-x-2 md:space-x-3 shrink-0">
-                    <span class="hidden lg:inline-block text-[11px] font-bold text-slate-500 bg-slate-50 px-4 py-2 rounded-full border border-slate-100" x-text="getCurrentDate()"></span>
-                    <button type="button" @click="toggleTheme()" :title="isDarkMode ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'" :aria-label="isDarkMode ? 'Mode Terang' : 'Mode Gelap'" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 md:py-2.5 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-xl transition shadow-sm border border-slate-100 text-[11px] font-black">
+                    <span class="hidden lg:inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-500 bg-slate-50 px-3.5 py-2 rounded-full border border-slate-200/80">
+                        <i class="ph-fill ph-calendar-blank text-[#1e3a8a]"></i>
+                        <span x-text="getCurrentDate()"></span>
+                    </span>
+                    <button type="button" @click="toggleTheme()" :title="isDarkMode ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'" :aria-label="isDarkMode ? 'Mode Terang' : 'Mode Gelap'" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 md:py-2.5 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-xl transition shadow-sm border border-slate-200/80 text-[11px] font-black">
                         <i class="text-lg" :class="isDarkMode ? 'ph-fill ph-sun text-amber-500' : 'ph-fill ph-moon text-[#1e3a8a]'"></i>
                         <span class="hidden sm:inline uppercase tracking-wide text-[10px]" x-text="isDarkMode ? 'Terang' : 'Gelap'"></span>
                     </button>
-                    <button @click="refreshData()" class="p-2 md:p-2.5 bg-slate-50 text-[#1e3a8a] hover:bg-blue-50 rounded-xl transition shadow-sm border border-slate-100" title="Refresh Data">
+                    <button @click="refreshData()" class="p-2 md:p-2.5 bg-slate-50 text-[#1e3a8a] hover:bg-blue-50 rounded-xl transition shadow-sm border border-slate-200/80" title="Refresh Data">
                         <i class="ph-bold ph-arrows-clockwise text-lg" :class="(isLoading || isSyncingBg) && 'animate-spin'"></i>
                     </button>
                 </div>
@@ -3746,60 +4059,352 @@
                 </div>
 
                 <div class="flex-1">
-                    <!-- Dashboard -->
+                    <!-- Dashboard Modern & Analitik (Biru Tua • Hijau • Putih • Merah) -->
                     <template x-if="activeTab === 'dashboard'">
-                    <div>
-                        <div class="bg-gradient-to-r from-[#1e3a8a] to-[#047857] rounded-2xl sm:rounded-3xl p-5 sm:p-8 text-white shadow-xl mb-5 sm:mb-8 flex items-center justify-between relative overflow-hidden">
-                            <div class="relative z-10">
-                                <h3 class="text-xl sm:text-2xl font-black mb-1.5 sm:mb-2">Halo, <span x-text="userName"></span>!</h3>
-                                <p class="text-blue-100 text-xs font-medium leading-relaxed">Selamat datang di dashboard <span class="font-bold text-white">Sistem Akademik Terpadu</span> <span x-text="data.settings.namaInstitusi !== 'Sistem Akademik Terpadu' ? ' - ' + data.settings.namaInstitusi : ''"></span>.</p>
-                            </div>
-                        </div>
-                        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-5 mb-6 sm:mb-8">
-                            <div @click="showInfoList('Daftar Materi', getMateriList())" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 cursor-pointer hover:shadow-lg transition-all border-b-4 border-b-blue-600 hover:-translate-y-1">
-                                <span class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-2" x-text="userRole === 'siswa' ? 'Materi Kelas Saya' : (userRole === 'guru' ? 'Materi Saya' : 'Total Materi')"></span>
-                                <span class="text-3xl font-black text-slate-800" x-text="getVisibleMateri().length"></span>
-                            </div>
-                            <div @click="showInfoList('Daftar Penugasan', getTugasPendingList())" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 cursor-pointer hover:shadow-lg transition-all border-b-4 border-b-emerald-500 hover:-translate-y-1">
-                                <span class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-2" x-text="userRole === 'siswa' ? 'Tugas Kelas Saya' : (userRole === 'guru' ? 'Tugas Saya' : 'Tugas / Kuis')"></span>
-                                <div class="flex items-baseline space-x-2">
-                                    <span class="text-3xl font-black text-slate-800" x-text="getVisibleTugas().length"></span>
-                                    <span x-show="userRole === 'siswa' && getSiswaBelumKumpulCount() > 0" class="text-[10px] font-black text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full" x-text="getSiswaBelumKumpulCount() + ' belum kumpul'"></span>
+                    <div class="space-y-5 sm:space-y-6 pb-4">
+                        <!-- Executive Hero Banner -->
+                        <div class="bg-gradient-to-br from-[#0f2454] via-[#1e3a8a] to-[#047857] lms-hero-grad rounded-2xl sm:rounded-3xl p-5 sm:p-7 lg:p-8 text-white shadow-xl relative overflow-hidden">
+                            <!-- Dekorasi Geometris SVG Ultra-Ringan (0ms) -->
+                            <svg class="absolute -right-8 -top-10 w-56 h-56 sm:w-72 sm:h-72 text-white/[0.07] pointer-events-none" viewBox="0 0 200 200" fill="none" aria-hidden="true">
+                                <circle cx="100" cy="100" r="88" stroke="currentColor" stroke-width="18"></circle>
+                                <circle cx="100" cy="100" r="54" stroke="currentColor" stroke-width="10" stroke-dasharray="12 10"></circle>
+                                <circle cx="100" cy="100" r="22" fill="currentColor"></circle>
+                            </svg>
+                            <div class="absolute bottom-0 inset-x-0 h-1 lms-accent-stripe opacity-90"></div>
+
+                            <div class="relative z-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 sm:gap-5">
+                                <div class="min-w-0">
+                                    <div class="flex flex-wrap items-center gap-2 mb-2.5">
+                                        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-sm border border-white/20 text-[10px] font-black uppercase tracking-wider text-white">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                                            <span x-text="userRole + (userInfo ? ' • ' + userInfo : '')"></span>
+                                        </span>
+                                        <span class="inline-flex items-center px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-300/30 text-[10px] font-bold text-emerald-100" x-text="(data.settings.tahunAjaran || '') + ' • ' + (data.settings.semester || '')"></span>
+                                    </div>
+                                    <h3 class="text-xl sm:text-2xl lg:text-[26px] font-black tracking-tight leading-tight mb-1.5">
+                                        <span x-text="getGreetingTime()"></span>, <span x-text="userName"></span>!
+                                    </h3>
+                                    <p class="text-blue-100/90 text-xs sm:text-[13px] font-medium leading-relaxed max-w-2xl">
+                                        Selamat datang di portal <span class="font-bold text-white">Sistem Akademik Terpadu</span><span x-show="data.settings.namaInstitusi && data.settings.namaInstitusi !== 'Sistem Akademik Terpadu'" x-text="' — ' + data.settings.namaInstitusi"></span>. Pantau progres pembelajaran dan evaluasi secara realtime.
+                                    </p>
                                 </div>
-                            </div>
-                            <div @click="showInfoList('Siswa Aktif', getSiswaAktifList())" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 cursor-pointer hover:shadow-lg transition-all border-b-4 border-b-[#1e3a8a] hover:-translate-y-1">
-                                <span class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-2">Siswa Aktif</span>
-                                <span class="text-3xl font-black text-slate-800" x-text="data.stats.siswaAktif || 0"></span>
-                            </div>
-                            <div @click="showInfoList('Guru Aktif', getGuruAktifList())" class="bg-white p-5 rounded-2xl shadow-sm border border-slate-100 cursor-pointer hover:shadow-lg transition-all border-b-4 border-b-[#047857] hover:-translate-y-1">
-                                <span class="text-[10px] font-black text-slate-400 uppercase tracking-widest block mb-2">Guru Aktif</span>
-                                <span class="text-3xl font-black text-slate-800" x-text="data.stats.guruAktif || 0"></span>
-                            </div>
-                        </div>
-                        <div class="mt-2 mb-8">
-                            <div class="flex items-center justify-between mb-4">
-                                <div class="flex items-center">
-                                    <div class="w-8 h-8 rounded-full bg-blue-50 flex items-center justify-center mr-3"><i class="ph-fill ph-megaphone text-lg text-[#1e3a8a]"></i></div>
-                                    <h3 class="text-sm font-black text-slate-800 uppercase tracking-widest">Informasi & Pengumuman</h3>
-                                </div>
-                            </div>
-                            <div class="grid grid-cols-1 gap-4">
-                                <template x-for="info in getDashboardInformasi()" :key="info.id">
-                                    <div class="bg-white p-5 rounded-2xl shadow-sm border-l-4 border-[#1e3a8a] flex flex-col sm:flex-row sm:items-start hover:shadow-md transition-all relative overflow-hidden">
-                                        <div class="flex-1">
-                                            <div class="flex items-center mb-1 space-x-2">
-                                                <h4 class="text-base font-bold text-slate-800" x-text="info.judul"></h4>
-                                                <span x-show="info.kelasTarget && !info.kelasTarget.includes('Semua')" class="px-2 py-0.5 rounded text-[8px] font-black uppercase bg-slate-100 text-slate-600" x-text="'Kls ' + info.kelasTarget"></span>
-                                            </div>
-                                            <div class="text-xs text-slate-600 leading-relaxed mt-2" x-html="sanitizeHtml(info.isi)"></div>
+
+                                <!-- Tombol Aksi Cepat (Quick Actions) -->
+                                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                                    <template x-if="userRole === 'admin' || userRole === 'guru'">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <button type="button" @click="openTugasModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white text-[#1e3a8a] hover:bg-blue-50 font-black text-[11px] uppercase tracking-wide shadow-md transition-all active:scale-95" style="background-color:#ffffff !important; color:#1e3a8a !important;">
+                                                <i class="ph-bold ph-plus-circle text-sm"></i> Buat Tugas
+                                            </button>
+                                            <button type="button" @click="openMateriModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white font-black text-[11px] uppercase tracking-wide shadow-md transition-all active:scale-95">
+                                                <i class="ph-bold ph-book-open text-sm"></i> Materi
+                                            </button>
+                                            <button type="button" @click="setActiveTab('admin_nilai')" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-black text-[11px] uppercase tracking-wide backdrop-blur-sm transition-all active:scale-95">
+                                                <i class="ph-bold ph-list-numbers text-sm"></i> Nilai
+                                            </button>
+                                            <button type="button" @click="setActiveTab('chat')" class="relative inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-black text-[11px] uppercase tracking-wide backdrop-blur-sm transition-all active:scale-95">
+                                                <i class="ph-bold ph-chat-circle-dots text-sm"></i> Pesan
+                                                <span x-show="getUnreadTotal() > 0" class="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9px] font-black leading-none shadow" x-text="getUnreadTotal()"></span>
+                                            </button>
                                         </div>
-                                        <div class="mt-4 sm:mt-0 sm:ml-6 text-left sm:text-right shrink-0 border-t sm:border-t-0 border-slate-100 pt-3 sm:pt-0 z-10">
-                                            <span class="block text-[10px] font-bold text-slate-400 mb-1" x-text="info.tanggal"></span>
-                                            <div class="flex items-center sm:justify-end"><i class="ph-fill ph-user-circle text-[#10b981] mr-1 text-sm"></i><span class="text-[10px] font-bold text-[#10b981]" x-text="info.penulis"></span></div>
+                                    </template>
+                                    <template x-if="userRole === 'siswa'">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <button type="button" @click="setActiveTab('tugas')" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl font-black text-[11px] uppercase tracking-wide shadow-md transition-all active:scale-95" style="background-color:#ffffff !important; color:#1e3a8a !important;">
+                                                <i class="ph-bold ph-exam text-sm"></i> Tugas Saya
+                                                <span x-show="getSiswaBelumKumpulCount() > 0" class="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9px] font-black leading-none" x-text="getSiswaBelumKumpulCount()"></span>
+                                            </button>
+                                            <button type="button" @click="setActiveTab('materi')" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white font-black text-[11px] uppercase tracking-wide shadow-md transition-all active:scale-95">
+                                                <i class="ph-bold ph-books text-sm"></i> Materi
+                                            </button>
+                                            <button type="button" @click="setActiveTab('jadwal')" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-black text-[11px] uppercase tracking-wide backdrop-blur-sm transition-all active:scale-95">
+                                                <i class="ph-bold ph-calendar-check text-sm"></i> Jadwal
+                                            </button>
+                                            <button type="button" @click="setActiveTab('chat')" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-black text-[11px] uppercase tracking-wide backdrop-blur-sm transition-all active:scale-95">
+                                                <i class="ph-bold ph-chat-circle-dots text-sm"></i> Pesan
+                                                <span x-show="getUnreadTotal() > 0" class="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9px] font-black leading-none" x-text="getUnreadTotal()"></span>
+                                            </button>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 4 Kartu KPI Modern (Biru Tua • Hijau • Putih • Merah) -->
+                        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 lg:gap-5">
+                            <!-- KPI 1: Materi (Aksen Biru Tua) -->
+                            <div @click="showInfoList('Daftar Materi', getMateriList())" class="bg-white rounded-2xl border border-slate-200/80 shadow-sm cursor-pointer lms-card-elevated overflow-hidden relative">
+                                <div class="h-1 bg-[#1e3a8a]"></div>
+                                <div class="p-4 sm:p-5">
+                                    <div class="flex items-start justify-between gap-2 mb-3">
+                                        <span class="text-[10px] font-black text-slate-400 uppercase tracking-wider leading-tight" x-text="userRole === 'siswa' ? 'Materi Kelas Saya' : (userRole === 'guru' ? 'Materi Saya' : 'Total Materi')"></span>
+                                        <div class="w-9 h-9 rounded-xl bg-blue-50 text-[#1e3a8a] flex items-center justify-center shrink-0">
+                                            <i class="ph-fill ph-books text-lg"></i>
+                                        </div>
+                                    </div>
+                                    <div class="flex items-baseline justify-between gap-2">
+                                        <span class="text-2xl sm:text-3xl font-black text-slate-800 tracking-tight" x-text="getVisibleMateri().length"></span>
+                                        <span class="text-[10px] font-bold text-[#1e3a8a] bg-blue-50 px-2 py-0.5 rounded-full truncate">Bahan Ajar</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- KPI 2: Tugas / Kuis (Aksen Hijau + Badge Merah jika belum kumpul) -->
+                            <div @click="showInfoList('Daftar Penugasan', getTugasPendingList())" class="bg-white rounded-2xl border border-slate-200/80 shadow-sm cursor-pointer lms-card-elevated overflow-hidden relative">
+                                <div class="h-1 bg-[#059669]"></div>
+                                <div class="p-4 sm:p-5">
+                                    <div class="flex items-start justify-between gap-2 mb-3">
+                                        <span class="text-[10px] font-black text-slate-400 uppercase tracking-wider leading-tight" x-text="userRole === 'siswa' ? 'Tugas Kelas Saya' : (userRole === 'guru' ? 'Tugas Saya' : 'Tugas / Kuis')"></span>
+                                        <div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                                            <i class="ph-fill ph-exam text-lg"></i>
+                                        </div>
+                                    </div>
+                                    <div class="flex items-baseline justify-between gap-1.5 flex-wrap">
+                                        <span class="text-2xl sm:text-3xl font-black text-slate-800 tracking-tight" x-text="getVisibleTugas().length"></span>
+                                        <span x-show="userRole === 'siswa' && getSiswaBelumKumpulCount() > 0" class="text-[9px] font-black text-red-600 bg-red-50 border border-red-200 px-2 py-0.5 rounded-full" x-text="getSiswaBelumKumpulCount() + ' belum'"></span>
+                                        <span x-show="userRole === 'siswa' && getSiswaBelumKumpulCount() === 0" class="text-[9px] font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">Lengkap</span>
+                                        <span x-show="userRole !== 'siswa'" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full" x-text="dashCharts.donutCenterVal + ' aktif'"></span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- KPI 3: Siswa Aktif (Aksen Biru Tua) -->
+                            <div @click="showInfoList('Siswa Aktif', getSiswaAktifList())" class="bg-white rounded-2xl border border-slate-200/80 shadow-sm cursor-pointer lms-card-elevated overflow-hidden relative">
+                                <div class="h-1 bg-[#1d4ed8]"></div>
+                                <div class="p-4 sm:p-5">
+                                    <div class="flex items-start justify-between gap-2 mb-3">
+                                        <span class="text-[10px] font-black text-slate-400 uppercase tracking-wider leading-tight">Siswa Aktif</span>
+                                        <div class="w-9 h-9 rounded-xl bg-blue-50 text-[#1e3a8a] flex items-center justify-center shrink-0">
+                                            <i class="ph-fill ph-student text-lg"></i>
+                                        </div>
+                                    </div>
+                                    <div class="flex items-baseline justify-between gap-2">
+                                        <span class="text-2xl sm:text-3xl font-black text-slate-800 tracking-tight" x-text="data.stats.siswaAktif || 0"></span>
+                                        <span class="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full truncate" x-text="userRole === 'siswa' ? ('Kls ' + (userInfo || '-')) : ((dashCharts.kelasTotalCount || 0) + ' kelas')"></span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- KPI 4: Guru Aktif / Rata-rata Nilai (Aksen Merah & Hijau) -->
+                            <div @click="userRole === 'siswa' ? setActiveTab('tugas') : showInfoList('Guru Aktif', getGuruAktifList())" class="bg-white rounded-2xl border border-slate-200/80 shadow-sm cursor-pointer lms-card-elevated overflow-hidden relative">
+                                <div class="h-1" :class="(userRole === 'siswa' ? (dashCharts.siswaAvgScore !== null && dashCharts.siswaAvgScore < 75) : dashCharts.ungradedCount > 0) ? 'bg-red-600' : 'bg-[#047857]'"></div>
+                                <div class="p-4 sm:p-5">
+                                    <div class="flex items-start justify-between gap-2 mb-3">
+                                        <span class="text-[10px] font-black text-slate-400 uppercase tracking-wider leading-tight" x-text="userRole === 'siswa' ? 'Rata-Rata Nilai' : 'Guru Aktif'"></span>
+                                        <div class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" :class="(userRole === 'siswa' ? (dashCharts.siswaAvgScore !== null && dashCharts.siswaAvgScore < 75) : dashCharts.ungradedCount > 0) ? 'bg-red-50 text-red-600' : 'bg-emerald-50 text-emerald-700'">
+                                            <i class="ph-fill text-lg" :class="userRole === 'siswa' ? 'ph-medal' : 'ph-chalkboard-teacher'"></i>
+                                        </div>
+                                    </div>
+                                    <div class="flex items-baseline justify-between gap-1.5 flex-wrap">
+                                        <span class="text-2xl sm:text-3xl font-black text-slate-800 tracking-tight" x-text="userRole === 'siswa' ? (dashCharts.siswaAvgScore !== null ? dashCharts.siswaAvgScore : '-') : (data.stats.guruAktif || 0)"></span>
+                                        <span x-show="userRole !== 'siswa' && dashCharts.ungradedCount > 0" class="text-[9px] font-black text-red-600 bg-red-50 border border-red-200 px-2 py-0.5 rounded-full truncate" x-text="dashCharts.ungradedCount + ' perlu nilai'"></span>
+                                        <span x-show="userRole !== 'siswa' && dashCharts.ungradedCount === 0" class="text-[9px] font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">Pengajar</span>
+                                        <span x-show="userRole === 'siswa'" class="text-[9px] font-black px-2 py-0.5 rounded-full" :class="(dashCharts.siswaAvgScore !== null && dashCharts.siswaAvgScore >= 75) ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'" x-text="dashCharts.siswaTuntasCount + ' tuntas'"></span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Visualisasi Analitik: Diagram Lingkaran (Donut) + Diagram Batang (Bar) -->
+                        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+                            <!-- Diagram Lingkaran (Donut Chart Interaktif) -->
+                            <div class="lg:col-span-5 bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-sm p-5 sm:p-6 flex flex-col justify-between">
+                                <div class="flex items-start justify-between gap-2 mb-4">
+                                    <div class="flex items-center gap-2.5 min-w-0">
+                                        <div class="w-9 h-9 rounded-xl bg-blue-50 text-[#1e3a8a] flex items-center justify-center shrink-0">
+                                            <i class="ph-fill ph-chart-pie-slice text-lg"></i>
+                                        </div>
+                                        <div class="min-w-0">
+                                            <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider truncate" x-text="dashCharts.donutTitle"></h4>
+                                            <p class="text-[10px] font-medium text-slate-400 truncate" x-text="dashCharts.donutSubtitle"></p>
+                                        </div>
+                                    </div>
+                                    <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[9px] font-black uppercase shrink-0">Donut</span>
+                                </div>
+
+                                <div class="flex flex-col sm:flex-row lg:flex-col xl:flex-row items-center justify-center gap-5 my-auto py-1">
+                                    <!-- SVG Donut Ring -->
+                                    <div class="relative w-40 h-40 sm:w-44 sm:h-44 shrink-0 flex items-center justify-center">
+                                        <svg class="w-full h-full -rotate-90" viewBox="0 0 140 140" role="img" aria-label="Diagram Lingkaran Status Tugas">
+                                            <circle cx="70" cy="70" r="54" fill="none" stroke="var(--chart-track)" stroke-width="16"></circle>
+                                            <template x-for="seg in dashCharts.donutSegments" :key="seg.key">
+                                                <circle cx="70" cy="70" r="54" fill="none"
+                                                    class="donut-ring-seg"
+                                                    :stroke="seg.color"
+                                                    :stroke-width="dashDonutHover === seg.key ? 19 : 16"
+                                                    :stroke-dasharray="seg.dasharray"
+                                                    :stroke-dashoffset="seg.dashoffset"
+                                                    :opacity="(dashDonutHover && dashDonutHover !== seg.key) ? 0.35 : 1"
+                                                    stroke-linecap="butt"
+                                                    @mouseenter="dashDonutHover = seg.key"
+                                                    @mouseleave="dashDonutHover = ''"
+                                                    @click="dashDonutHover = (dashDonutHover === seg.key ? '' : seg.key)">
+                                                </circle>
+                                            </template>
+                                        </svg>
+                                        <div class="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-4">
+                                            <span class="text-2xl sm:text-[26px] font-black text-slate-800 leading-none tracking-tight" x-text="getActiveDonutCenter().val"></span>
+                                            <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest mt-1" x-text="getActiveDonutCenter().label"></span>
+                                            <span class="text-[9px] font-bold text-[#1e3a8a] mt-0.5" x-text="getActiveDonutCenter().countText"></span>
+                                        </div>
+                                    </div>
+
+                                    <!-- Legenda Interaktif 3 Warna (Hijau, Biru Tua, Merah) -->
+                                    <div class="w-full flex-1 space-y-2">
+                                        <template x-for="seg in dashCharts.donutSegments" :key="'leg-' + seg.key">
+                                            <div @mouseenter="dashDonutHover = seg.key" @mouseleave="dashDonutHover = ''" @click="dashDonutHover = (dashDonutHover === seg.key ? '' : seg.key)"
+                                                :class="dashDonutHover === seg.key ? 'bg-slate-100 border-slate-300 scale-[1.01]' : 'bg-slate-50/80 border-slate-100'"
+                                                class="p-2.5 rounded-xl border cursor-pointer transition-all flex items-center justify-between gap-2">
+                                                <div class="flex items-center gap-2 min-w-0">
+                                                    <span class="w-3 h-3 rounded-full shrink-0 shadow-sm" :style="'background:' + seg.color"></span>
+                                                    <span class="text-[11px] font-bold text-slate-700 truncate" x-text="seg.label"></span>
+                                                </div>
+                                                <div class="flex items-center gap-1.5 shrink-0">
+                                                    <span class="text-[11px] font-black text-slate-800" x-text="seg.count"></span>
+                                                    <span class="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-white border border-slate-200 text-slate-500 min-w-[34px] text-center" x-text="seg.pct + '%'"></span>
+                                                </div>
+                                            </div>
+                                        </template>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Diagram Batang (Bar Chart Dual-Mode Interaktif) -->
+                            <div class="lg:col-span-7 bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-sm p-5 sm:p-6 flex flex-col justify-between">
+                                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                                    <div class="flex items-center gap-2.5 min-w-0">
+                                        <div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                                            <i class="ph-fill ph-chart-bar text-lg"></i>
+                                        </div>
+                                        <div class="min-w-0">
+                                            <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider truncate" x-text="dashBarTab === 'primary' ? dashCharts.barPrimaryTitle : dashCharts.barSecondaryTitle"></h4>
+                                            <p class="text-[10px] font-medium text-slate-400 truncate" x-text="dashBarTab === 'primary' ? (userRole === 'siswa' ? 'Nilai per penugasan (garis merah = KKM 75)' : 'Distribusi jumlah siswa aktif di tiap kelas') : (userRole === 'siswa' ? 'Perbandingan materi & tugas per mata pelajaran' : 'Perbandingan Tuntas (Hijau), Menunggu (Biru), Belum (Merah)')"></p>
+                                        </div>
+                                    </div>
+                                    <div class="inline-flex p-1 bg-slate-100 rounded-xl shrink-0 self-start sm:self-auto">
+                                        <button type="button" @click="dashBarTab = 'primary'; dashBarHoverIdx = -1" :class="dashBarTab === 'primary' ? 'bg-[#1e3a8a] text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'" class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wide transition-colors" x-text="userRole === 'siswa' ? 'Nilai' : 'Per Kelas'"></button>
+                                        <button type="button" @click="dashBarTab = 'secondary'; dashBarHoverIdx = -1" :class="dashBarTab === 'secondary' ? 'bg-[#1e3a8a] text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'" class="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wide transition-colors" x-text="userRole === 'siswa' ? 'Per Mapel' : 'Progres Tugas'"></button>
+                                    </div>
+                                </div>
+
+                                <!-- TAB 1: Diagram Batang Vertikal -->
+                                <div x-show="dashBarTab === 'primary'" class="flex-1 flex flex-col justify-end">
+                                    <div x-show="dashCharts.barPrimaryItems.length === 0" class="py-12 text-center text-slate-400 text-xs italic">Belum ada data untuk ditampilkan di grafik batang.</div>
+                                    <div x-show="dashCharts.barPrimaryItems.length > 0" class="overflow-x-auto custom-scrollbar pb-1">
+                                        <div class="relative h-48 sm:h-52 flex items-end gap-2 sm:gap-3 pt-7 pb-1 px-1" :style="'min-width:' + Math.max(280, dashCharts.barPrimaryItems.length * 42) + 'px'">
+                                            <!-- Gridlines Horizontal -->
+                                            <div class="absolute inset-x-0 top-7 bottom-7 pointer-events-none flex flex-col justify-between">
+                                                <div class="border-t border-dashed border-slate-200/80 w-full"></div>
+                                                <div class="border-t border-dashed border-slate-200/80 w-full"></div>
+                                                <div class="border-t border-slate-200 w-full"></div>
+                                            </div>
+                                            <!-- Garis KKM 75 khusus Grafik Nilai Siswa -->
+                                            <div x-show="userRole === 'siswa'" class="absolute inset-x-0 pointer-events-none border-t-2 border-dashed border-red-500/70 z-10 flex justify-end" style="bottom: calc(28px + (100% - 56px) * 0.75);">
+                                                <span class="bg-red-600 text-white text-[8px] font-black px-1.5 py-0.5 rounded -mt-2.5 mr-1 uppercase">KKM 75</span>
+                                            </div>
+
+                                            <template x-for="(bar, bIdx) in dashCharts.barPrimaryItems" :key="'bp-' + bar.id">
+                                                <div @mouseenter="dashBarHoverIdx = bIdx" @mouseleave="dashBarHoverIdx = -1" @click="dashBarHoverIdx = (dashBarHoverIdx === bIdx ? -1 : bIdx)"
+                                                    class="flex-1 min-w-[32px] h-full flex flex-col items-center justify-end group cursor-pointer relative z-10">
+                                                    <span class="text-[10px] font-black mb-1 transition-transform" :class="dashBarHoverIdx === bIdx ? 'text-[#1e3a8a] scale-110' : 'text-slate-600'" x-text="bar.displayVal"></span>
+                                                    <div class="w-full max-w-[34px] flex-1 flex items-end">
+                                                        <div class="w-full rounded-t-xl bar-col-fill shadow-sm"
+                                                            :style="'height:' + bar.pctHeight + '%; background:' + bar.color + '; opacity:' + ((dashBarHoverIdx > -1 && dashBarHoverIdx !== bIdx) ? '0.45' : '1')">
+                                                        </div>
+                                                    </div>
+                                                    <span class="text-[9px] font-black text-slate-500 mt-1.5 truncate max-w-[54px] text-center" x-text="bar.label" :title="bar.fullLabel"></span>
+                                                </div>
+                                            </template>
+                                        </div>
+                                    </div>
+                                    <!-- Info Bar Interaktif di Bawah Grafik -->
+                                    <div class="mt-2 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-[10px]">
+                                        <div class="flex items-center gap-3 flex-wrap">
+                                            <span class="inline-flex items-center gap-1 font-bold text-slate-500"><span class="w-2.5 h-2.5 rounded-sm" style="background:var(--chart-navy)"></span><span x-text="userRole === 'siswa' ? 'Menunggu' : 'Kelas (Ganjil)'"></span></span>
+                                            <span class="inline-flex items-center gap-1 font-bold text-slate-500"><span class="w-2.5 h-2.5 rounded-sm" style="background:var(--chart-green)"></span><span x-text="userRole === 'siswa' ? 'Tuntas (≥KKM)' : 'Kelas (Genap)'"></span></span>
+                                            <span class="inline-flex items-center gap-1 font-bold text-slate-500"><span class="w-2.5 h-2.5 rounded-sm" style="background:var(--chart-red)"></span><span x-text="userRole === 'siswa' ? 'Belum / Remidi' : 'Kosong'"></span></span>
+                                        </div>
+                                        <span x-show="dashBarHoverIdx > -1 && dashCharts.barPrimaryItems[dashBarHoverIdx]" class="font-black text-[#1e3a8a] bg-blue-50 px-2.5 py-0.5 rounded-full truncate max-w-[200px]" x-text="dashCharts.barPrimaryItems[dashBarHoverIdx] ? (dashCharts.barPrimaryItems[dashBarHoverIdx].fullLabel + ' • ' + dashCharts.barPrimaryItems[dashBarHoverIdx].statusLabel) : ''"></span>
+                                    </div>
+                                </div>
+
+                                <!-- TAB 2: Diagram Batang Horizontal Bertumpuk (Progres Tugas / Per Mapel) -->
+                                <div x-show="dashBarTab === 'secondary'" class="flex-1 flex flex-col justify-between space-y-2.5" style="display:none">
+                                    <div x-show="dashCharts.barSecondaryItems.length === 0" class="py-12 text-center text-slate-400 text-xs italic">Belum ada data progres untuk ditampilkan.</div>
+                                    <div x-show="dashCharts.barSecondaryItems.length > 0" class="space-y-3">
+                                        <template x-for="row in dashCharts.barSecondaryItems" :key="'bs-' + row.id">
+                                            <div @click="row.taskRef && openKelolaNilai(row.taskRef)" :class="row.taskRef ? 'cursor-pointer hover:bg-slate-50 p-2 -mx-2 rounded-xl transition-colors' : ''">
+                                                <div class="flex items-center justify-between gap-2 mb-1">
+                                                    <div class="min-w-0">
+                                                        <p class="text-[11px] font-black text-slate-800 truncate" x-text="row.title"></p>
+                                                        <p class="text-[9px] font-bold text-slate-400 truncate" x-text="row.subtitle"></p>
+                                                    </div>
+                                                    <span class="text-[10px] font-black text-[#1e3a8a] bg-blue-50 px-2 py-0.5 rounded-full shrink-0" x-text="row.badgeText"></span>
+                                                </div>
+                                                <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+                                                    <div x-show="row.greenPct > 0" class="h-full bar-col-fill" :style="'width:' + row.greenPct + '%; background:var(--chart-green)'" title="Tuntas / Tugas"></div>
+                                                    <div x-show="row.navyPct > 0" class="h-full bar-col-fill" :style="'width:' + row.navyPct + '%; background:var(--chart-navy)'" title="Terkumpul / Materi"></div>
+                                                    <div x-show="row.redPct > 0" class="h-full bar-col-fill" :style="'width:' + row.redPct + '%; background:var(--chart-red)'" title="Belum Kumpul / Remidi"></div>
+                                                </div>
+                                            </div>
+                                        </template>
+                                    </div>
+                                    <div class="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[10px]">
+                                        <div class="flex items-center gap-3 flex-wrap">
+                                            <span class="inline-flex items-center gap-1 font-bold text-slate-500"><span class="w-2.5 h-2.5 rounded-sm" style="background:var(--chart-green)"></span><span x-text="userRole === 'siswa' ? 'Tugas' : 'Tuntas'"></span></span>
+                                            <span class="inline-flex items-center gap-1 font-bold text-slate-500"><span class="w-2.5 h-2.5 rounded-sm" style="background:var(--chart-navy)"></span><span x-text="userRole === 'siswa' ? 'Materi' : 'Menunggu Nilai'"></span></span>
+                                            <span x-show="userRole !== 'siswa'" class="inline-flex items-center gap-1 font-bold text-slate-500"><span class="w-2.5 h-2.5 rounded-sm" style="background:var(--chart-red)"></span>Belum / Remidi</span>
+                                        </div>
+                                        <span x-show="userRole !== 'siswa'" class="text-[9px] font-bold text-slate-400 hidden sm:inline">Klik baris untuk input nilai</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Informasi & Pengumuman Modern -->
+                        <div>
+                            <div class="flex items-center justify-between mb-3.5 gap-2">
+                                <div class="flex items-center gap-2.5">
+                                    <div class="w-9 h-9 rounded-xl bg-blue-50 text-[#1e3a8a] flex items-center justify-center shrink-0">
+                                        <i class="ph-fill ph-megaphone text-lg"></i>
+                                    </div>
+                                    <div>
+                                        <div class="flex items-center gap-2">
+                                            <h3 class="text-xs sm:text-sm font-black text-slate-800 uppercase tracking-widest">Informasi &amp; Pengumuman</h3>
+                                            <span class="px-2 py-0.5 rounded-full bg-blue-50 text-[#1e3a8a] text-[10px] font-black" x-text="getDashboardInformasi().length"></span>
+                                        </div>
+                                        <p class="text-[10px] font-medium text-slate-400 hidden sm:block">Pembaruan penting dan pengumuman resmi akademik</p>
+                                    </div>
+                                </div>
+                                <button x-show="userRole === 'admin' || userRole === 'guru'" type="button" @click="setActiveTab('admin_informasi')" class="px-3 py-2 bg-white hover:bg-blue-50 text-[#1e3a8a] border border-slate-200 rounded-xl text-[10px] font-black uppercase tracking-wider shadow-sm transition-colors">
+                                    Kelola <i class="ph-bold ph-arrow-right ml-1"></i>
+                                </button>
+                            </div>
+                            <div class="grid grid-cols-1 gap-3.5">
+                                <template x-for="(info, iIdx) in getDashboardInformasi()" :key="info.id">
+                                    <div class="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-slate-200/80 border-l-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 lms-card-elevated relative overflow-hidden"
+                                        :class="iIdx === 0 ? 'border-l-red-600' : 'border-l-[#1e3a8a]'">
+                                        <div class="flex-1 min-w-0">
+                                            <div class="flex flex-wrap items-center gap-2 mb-1.5">
+                                                <span x-show="iIdx === 0" class="px-2 py-0.5 rounded-full bg-red-600 text-white text-[8px] font-black uppercase tracking-wider shrink-0">Terbaru</span>
+                                                <h4 class="text-sm sm:text-[15px] font-black text-slate-800 leading-snug" x-text="info.judul"></h4>
+                                                <span x-show="info.kelasTarget && !info.kelasTarget.includes('Semua')" class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase bg-blue-50 text-[#1e3a8a] border border-blue-200" x-text="'Kls ' + info.kelasTarget"></span>
+                                            </div>
+                                            <div class="text-xs text-slate-600 leading-relaxed mt-1.5" x-html="sanitizeHtml(info.isi)"></div>
+                                        </div>
+                                        <div class="sm:ml-4 flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0 border-t sm:border-t-0 border-slate-100 pt-2.5 sm:pt-0">
+                                            <span class="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400 bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-100">
+                                                <i class="ph-bold ph-calendar-blank text-[#1e3a8a]"></i>
+                                                <span x-text="info.tanggal"></span>
+                                            </span>
+                                            <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700">
+                                                <i class="ph-fill ph-user-circle text-sm"></i>
+                                                <span class="text-[10px] font-bold" x-text="info.penulis"></span>
+                                            </div>
                                         </div>
                                     </div>
                                 </template>
-                                <div x-show="getDashboardInformasi().length === 0" class="p-8 text-center text-slate-400 bg-white rounded-2xl border border-slate-100 font-medium italic">Belum ada informasi.</div>
+                                <div x-show="getDashboardInformasi().length === 0" class="p-8 text-center text-slate-400 bg-white rounded-2xl border border-slate-200/80 font-medium italic">Belum ada informasi pengumuman.</div>
                             </div>
                         </div>
                     </div>
